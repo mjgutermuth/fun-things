@@ -2,6 +2,18 @@
 
 Weekly scraper runs - which critrole.com schedule pages were checked and what got added, so you can open the same page and compare it against what the scraper actually did that week.
 
+## Run: 2026-11-24
+
+Checked:
+- https://critrole.com/programming-schedule-week-of-november-16th-2026/
+- https://critrole.com/programming-schedule-week-of-november-23rd-2026/
+- https://critrole.com/programming-schedule-week-of-november-2nd-2026/
+- https://critrole.com/programming-schedule-week-of-november-9th-2026/
+
+Added: none
+
+Skipped as already tracked: 6
+
 ## Run: 2026-11-17
 
 Checked:
