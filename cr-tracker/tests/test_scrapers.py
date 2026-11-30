@@ -20,7 +20,10 @@ from beacon_scraper import (
     parse_generic_title, parse_release_date_from_li, is_excluded_from_generic_fallback,
     is_manually_reworded_generic_duplicate,
     check_fetched_page, BlockedPageError, PageNotFoundError,
+    tidy_display_fields, long_rest_story_key, merge_into_main_csv,
 )
+import csv
+import tempfile
 
 
 class TestWikiScraperHelpers(unittest.TestCase):
@@ -182,6 +185,112 @@ class TestSyncC4Cooldowns(unittest.TestCase):
         self.assertEqual(sync_c4_cooldowns(rows), 1)
         self.assertEqual(rows[1]['title'], 'Cooldown: (C4) True Nature')
         self.assertEqual(sync_c4_cooldowns(rows), 0)
+
+
+class TestLongRest(unittest.TestCase):
+    """The Long Rest: title from its own heading, real release day, no blurb"""
+
+    # Mirrors the Nov 16 2026 schedule widget, which repeats the story list
+    # (once plain, once numbered) - that used to produce two garbled rows.
+    HTML = """
+    <html><body>
+    <div class="elementor-widget-container">
+      <h3>The Long Rest | Rhyming &amp; Scheming</h3>
+      <p>In this episode, our two stories will be:</p>
+      <ol><li>Mischief and Moorbounders | Written by Nick Williams and George Primavera | Read by Aabria Iyengar</li>
+          <li>The Quest for Cupcakes | Written by Keo Lacebal | Read by Sam Riegel</li></ol>
+      <ul><li>Releases Sunday, November 22nd at 2pm Pacific on Beacon</li></ul>
+    </div>
+    <p>The Long Rest | Rhyming &amp; SchemingIn this episode, our two stories will be:
+       1. Mischief and Moorbounders 2. The Quest for Cupcakes</p>
+    </body></html>
+    """
+
+    def test_one_clean_item_with_release_day(self):
+        content = extract_beacon_content(self.HTML, datetime(2026, 11, 16))
+        long_rest = [c for c in content if c['series'] == 'The Long Rest']
+        self.assertEqual(len(long_rest), 1)
+        self.assertEqual(long_rest[0]['title'], 'Rhyming & Scheming')
+        self.assertEqual(long_rest[0]['release_date'], '2026-11-22')
+
+    def test_story_key_ignores_prefix_and_glued_blurb(self):
+        old = ('The Long Rest | Rhyming & SchemingIn this episode, our two stories will be:'
+               'Mischief and Moorbounders')
+        self.assertEqual(long_rest_story_key(old), long_rest_story_key('Rhyming & Scheming'))
+
+    def test_rescrape_skips_story_already_tracked_under_old_id(self):
+        fields = ['episode_id', 'show_type', 'campaign', 'arc', 'episode_number', 'title',
+                  'airdate', 'vod_url', 'wiki_url', 'runtime', 'watched', 'notes',
+                  'has_cooldown', 'cooldown_date']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'eps.csv')
+            with open(path, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.DictWriter(f, fieldnames=fields)
+                writer.writeheader()
+                writer.writerow({
+                    'episode_id': 'Webseries|The Long Rest||The Long Rest | Rhyming & SchemingIn this episode, ...',
+                    'show_type': 'Webseries', 'campaign': 'The Long Rest', 'episode_number': '2',
+                    'title': 'Rhyming & Scheming', 'airdate': '2026-11-22'})
+            content = extract_beacon_content(self.HTML, datetime(2026, 11, 16))
+            new_rows, _ = merge_into_main_csv(content, main_csv=path)
+        self.assertEqual([r for r in new_rows if r['campaign'] == 'The Long Rest'], [])
+
+
+class TestTidyDisplayFields(unittest.TestCase):
+    """New rows get the tracker's display conventions; episode_id is untouched"""
+
+    def _row(self, title, **extra):
+        row = {'episode_id': f'raw|{title}', 'show_type': 'Webseries', 'campaign': '',
+               'arc': '', 'episode_number': '', 'title': title}
+        row.update(extra)
+        return row
+
+    def test_shattered_legends_episode(self):
+        row = tidy_display_fields(self._row(
+            'Shattered Legends (Critical Role X hololive production) | Episode 4', episode_number='4'))
+        self.assertEqual((row['show_type'], row['campaign'], row['episode_number'], row['title']),
+                         ('Miniseries', 'Shattered Legends', '4', 'Episode 4'))
+        self.assertEqual(row['episode_id'],
+                         'raw|Shattered Legends (Critical Role X hololive production) | Episode 4')
+
+    def test_comma_style_cooldown(self):
+        row = tidy_display_fields(self._row(
+            'Critical Role Cooldown | Shattered Legends, Episode 4',
+            show_type='Talk Show', campaign='Critical Role Cooldown'))
+        self.assertEqual((row['campaign'], row['arc'], row['episode_number'], row['title']),
+                         ('Critical Role Cooldown', 'Shattered Legends', '4',
+                          'Cooldown: (Shattered Legends) Episode 4'))
+
+    def test_pipe_style_cooldown(self):
+        row = tidy_display_fields(self._row(
+            'Critical Role Cooldown | Age of Umbra: Sallowlands | Episode 7',
+            show_type='Talk Show', campaign='Critical Role Cooldown'))
+        self.assertEqual(row['title'], 'Cooldown: (Age of Umbra: Sallowlands) Episode 7')
+        self.assertEqual(row['arc'], 'Age of Umbra: Sallowlands')
+
+    def test_backstage_pass(self):
+        row = tidy_display_fields(self._row(
+            "Grog's Holiday Adventure! | Beacon Backstage Pass: Texas Live Show 2026"))
+        self.assertEqual(row['title'], "Backstage Pass – Grog's Holiday Adventure!: Texas Live Show 2026")
+
+    def test_tale_gate(self):
+        row = tidy_display_fields(self._row(
+            'Episode 7 | Discussing Up To C4E44', campaign='Tale Gate', show_type='Talk Show'))
+        self.assertEqual((row['episode_number'], row['title']), ('7', 'Discussing Up To C4E44'))
+
+    def test_all_work_no_play_number(self):
+        row = tidy_display_fields(self._row('Season 4, Episode 3', campaign='All Work No Play'))
+        self.assertEqual(row['episode_number'], '3')
+
+    def test_youtube_rerelease_excluded(self):
+        self.assertTrue(is_excluded_from_generic_fallback(
+            'Red Moon Requiem | Echoes of Exandria | London Live Show 2026 | YouTube'))
+        self.assertFalse(is_excluded_from_generic_fallback(
+            'Shattered Legends (Critical Role X hololive production) | Episode 4'))
+
+    def test_unknown_series_left_alone(self):
+        title = 'MTG Commander Showdown Sponsored by eBay Live | Bracket 1'
+        self.assertEqual(tidy_display_fields(self._row(title))['title'], title)
 
 
 class TestBeaconContentExtraction(unittest.TestCase):

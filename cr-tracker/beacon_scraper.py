@@ -256,27 +256,44 @@ def extract_beacon_content(html, week_date):
 
     # Pattern 5: The Long Rest
     # Matches: "The Long Rest | Story Title" or "The Long Rest" followed by story details
+    # Still used by Pattern 13's _widget_already_claimed check below.
     long_rest_pattern = r'The\s+Long\s+Rest\s*\|?\s*([^\n\r]+?)(?=\s*(?:releases|airs|available|only on Beacon|\d+\s+minutes?|$))'
-    long_rest_matches = re.finditer(long_rest_pattern, text, re.IGNORECASE)
 
-    for match in long_rest_matches:
+    # Take the title from the show's own <h3> ("The Long Rest | Story Title")
+    # and the date from its release line. Matching long_rest_pattern against
+    # the whole page text swallowed the episode blurb ("In this episode, our
+    # two stories will be: ...") into the title, once per copy of the blurb on
+    # the page, and stamped it with the schedule's Monday instead of the real
+    # release day. The title is stored bare, with the series in `campaign`,
+    # like the tracker's other series.
+    seen_long_rest = set()
+    for widget in soup.find_all('div', class_='elementor-widget-container'):
+        h3 = widget.find('h3')
+        ul = widget.find('ul')
+        if not h3 or not ul:
+            continue
+        heading = clean_scraped_text(h3.get_text(' ', strip=True))
+        match = re.match(r'The\s+Long\s+Rest\s*\|\s*(.+)$', heading, re.IGNORECASE)
+        if not match:
+            continue
         story_title = match.group(1).strip()
-        # Clean up any trailing punctuation or extra text
-        story_title = re.sub(r'\s*\|?\s*$', '', story_title)
+        if len(story_title) <= 3 or normalize_text(story_title) in seen_long_rest:
+            continue
+        seen_long_rest.add(normalize_text(story_title))
 
-        if story_title and len(story_title) > 3:  # Make sure we got a real title
-            full_title = f'The Long Rest | {story_title}' if story_title else 'The Long Rest'
+        first_li = ul.find('li')
+        first_li_text = first_li.get_text(' ', strip=True) if first_li else ''
 
-            content.append({
-                'week_date': week_date.strftime('%Y-%m-%d'),
-                'show_type': 'Beacon Exclusive',
-                'series': 'The Long Rest',
-                'campaign': '',
-                'episode_number': '',  # No episode numbers for this series
-                'title': full_title,
-                'release_date': week_date.strftime('%Y-%m-%d'),
-                'notes': 'Bedtime stories read by CR cast'
-            })
+        content.append({
+            'week_date': week_date.strftime('%Y-%m-%d'),
+            'show_type': 'Beacon Exclusive',
+            'series': 'The Long Rest',
+            'campaign': '',
+            'episode_number': '',  # not on the schedule page; the VOD slug has it (e.g. "e02")
+            'title': story_title,
+            'release_date': parse_release_date_from_li(first_li_text, week_date),
+            'notes': 'Bedtime stories read by CR cast'
+        })
 
     # Pattern 6: Inside The Mighty Nein
     # Matches: "Inside The Mighty Nein | Episodes 6-8" or "Inside The Mighty Nein: Episodes 1-5"
@@ -762,6 +779,82 @@ def normalize_text(text):
     return t.strip().lower()
 
 
+def long_rest_story_key(title):
+    """
+    Normalized story title for a The Long Rest row, tolerating the older
+    "The Long Rest | <Title>In this episode, ..." form (blurb glued on).
+    """
+    t = re.sub(r'^\s*The\s+Long\s+Rest\s*\|\s*', '', title or '', flags=re.IGNORECASE)
+    t = re.split(r'In this episode', t, maxsplit=1, flags=re.IGNORECASE)[0]
+    return normalize_text(t)
+
+
+# Series whose schedule heading carries extra branding; the tracker files them
+# under the short name, as a numbered series of the given show_type.
+# Keyed by normalize_text() of the heading's series segment.
+_DISPLAY_SERIES = {
+    'shattered legends (critical role x hololive production)': ('Shattered Legends', 'Miniseries'),
+    'shattered legends': ('Shattered Legends', 'Miniseries'),
+}
+
+
+def tidy_display_fields(row):
+    """
+    Rewrite a new row's display fields (show_type/campaign/arc/episode_number/
+    title) into the tracker's conventions, in place. Never touches episode_id.
+
+      "Shattered Legends (Critical Role X hololive production) | Episode 4"
+        -> Miniseries, campaign "Shattered Legends", #4, title "Episode 4"
+      "Critical Role Cooldown | Shattered Legends, Episode 4"
+      "Critical Role Cooldown | Age of Umbra: Sallowlands | Episode 4"
+        -> arc "<Series>", #4, title "Cooldown: (<Series>) Episode 4"
+
+    Real episode names aren't on the schedule page, so "Episode N" is a
+    placeholder until someone renames it (same as C4's "C4E44 Cooldown").
+    """
+    segments = [s.strip() for s in row['title'].split('|') if s.strip()]
+    if not segments:
+        return row
+
+    # "Grog's Holiday Adventure! | Beacon Backstage Pass: Texas Live Show 2026"
+    #   -> "Backstage Pass – Grog's Holiday Adventure!: Texas Live Show 2026"
+    if len(segments) == 2:
+        match = re.fullmatch(r'(?:Beacon\s+)?Backstage\s+Pass\s*:\s*(.+)', segments[1], re.IGNORECASE)
+        if match:
+            row['title'] = f'Backstage Pass – {segments[0]}: {match.group(1)}'
+            return row
+
+    # Tale Gate: "Episode 7 | Discussing Up To C4E44" -> #7 "Discussing Up To C4E44"
+    if row.get('campaign') == 'Tale Gate' and len(segments) == 2:
+        match = re.fullmatch(r'Episode\s+(\d+)', segments[0], re.IGNORECASE)
+        if match:
+            row.update(episode_number=match.group(1), title=segments[1])
+            return row
+
+    # All Work No Play: "Season 4, Episode 3" -> #3 (title stays until renamed)
+    if row.get('campaign') == 'All Work No Play' and not row.get('episode_number'):
+        match = re.fullmatch(r'Season\s+\d+,\s*Episode\s+(\d+)', row['title'], re.IGNORECASE)
+        if match:
+            row['episode_number'] = match.group(1)
+            return row
+
+    if normalize_text(segments[0]) == 'critical role cooldown':
+        match = re.fullmatch(r'(.+?)\s*[,|]\s*Episode\s+(\d+)', ' | '.join(segments[1:]), re.IGNORECASE)
+        if match:
+            series = _DISPLAY_SERIES.get(normalize_text(match.group(1)), (match.group(1).strip(),))[0]
+            row.update(arc=series, episode_number=match.group(2),
+                       title=f'Cooldown: ({series}) Episode {match.group(2)}')
+        return row
+
+    if len(segments) == 2:
+        known = _DISPLAY_SERIES.get(normalize_text(segments[0]))
+        match = re.fullmatch(r'Episode\s+(\d+)', segments[1], re.IGNORECASE)
+        if known and match:
+            row.update(campaign=known[0], show_type=known[1],
+                       episode_number=match.group(1), title=f'Episode {match.group(1)}')
+    return row
+
+
 def clean_scraped_text(text):
     """
     Clean scraped text for display/storage (as opposed to normalize_text(),
@@ -989,6 +1082,11 @@ def is_excluded_from_generic_fallback(title):
     # normalize_text() doesn't touch pipe separators, but source titles often
     # pipe-delimit words that should read as a single phrase for this check
     # (e.g. "UNEND | Season 3 Roundtable" needs to match 'unend season').
+    # "<Show> | ... | YouTube" is a YouTube VOD re-release of something already
+    # tracked from its Beacon premiere (e.g. "Red Moon Requiem | Echoes of
+    # Exandria | London Live Show 2026 | YouTube"), not a new episode.
+    if normalize_text(title.split('|')[-1]) == 'youtube':
+        return True
     t = re.sub(r'\s+', ' ', normalize_text(title).replace('|', ' ')).strip()
     return any(kw in t for kw in EXCLUDED_TITLE_KEYWORDS)
 
@@ -1086,6 +1184,7 @@ def merge_into_main_csv(scraped_content, main_csv='cr_episodes_series_airdates.c
     existing_live_shows = set()  # Track by normalized (filler-stripped) title
     existing_backstage_pass = set()  # Track by event name
     existing_one_shots = set()  # Track by normalized title
+    existing_long_rest = set()  # Track by normalized bare story title
     # Track normalized titles to catch duplicates with different episode numbers
     existing_normalized_titles = set()
 
@@ -1157,6 +1256,12 @@ def merge_into_main_csv(scraped_content, main_csv='cr_episodes_series_airdates.c
         # Track One-Shots by normalized title
         if 'one-shot' in campaign.lower() or 'one-shot' in title or 'one shot' in title:
             existing_one_shots.add(normalize_text(title))
+
+        # Track The Long Rest by bare story title. Older rows were stored as
+        # "The Long Rest | Title<episode blurb>" and keep that episode_id, so
+        # matching on the cleaned title is what stops a rescrape re-adding them.
+        if campaign == 'The Long Rest':
+            existing_long_rest.add(long_rest_story_key(row.get('title', '')))
 
         # Track Live Shows by filler-stripped title (catches re-promoted events
         # whose blurb was reworded slightly between weekly schedule postings).
@@ -1347,6 +1452,12 @@ def merge_into_main_csv(scraped_content, main_csv='cr_episodes_series_airdates.c
                 skipped.append(f"{item['title']} (live show already exists, manually reworded)")
                 continue
 
+        # Check The Long Rest - skip if we already have this story
+        if series_name == 'The Long Rest':
+            if long_rest_story_key(item['title']) in existing_long_rest:
+                skipped.append(f"{item['title']} (long rest story already exists)")
+                continue
+
         # Check generic-fallback rows - skip if already exists under a
         # manually-cleaned-up title/campaign/arc split (see
         # _MANUALLY_REWORDED_GENERIC_ROWS for why raw-title matching is needed)
@@ -1373,8 +1484,14 @@ def merge_into_main_csv(scraped_content, main_csv='cr_episodes_series_airdates.c
             'cooldown_date': ''
         }
 
+        # Display fields only - episode_id above stays built from the raw
+        # scraped title, so later rescrapes still match this row exactly.
+        tidy_display_fields(new_row)
+
         new_rows.append(new_row)
         existing_ids.add(episode_id)
+        if series_name == 'The Long Rest':
+            existing_long_rest.add(long_rest_story_key(item['title']))
         existing_ids_normalized.add(normalize_text(episode_id))
 
         # Update tracking sets to prevent duplicates within the same scrape
