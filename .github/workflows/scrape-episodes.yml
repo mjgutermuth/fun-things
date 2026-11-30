@@ -33,9 +33,14 @@ jobs:
           cat wiki_scraper_output.log
 
       - name: Run Beacon scraper (Beacon-exclusive content)
+        id: beacon
         run: |
           cd cr-tracker
-          python3 beacon_scraper.py > beacon_scraper_output.log 2>&1 || true
+          # Don't stop the job here - later steps should still commit whatever
+          # was scraped. A non-zero exit fails the run in the last step instead.
+          set +e
+          python3 beacon_scraper.py > beacon_scraper_output.log 2>&1
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           cat beacon_scraper_output.log
 
       - name: Apply Edit Mode corrections (episode_overrides -> CSV)
@@ -76,6 +81,12 @@ jobs:
           git push
 
       - name: No changes summary
-        if: steps.check_changes.outputs.changes == 'false'
+        if: steps.check_changes.outputs.changes == 'false' && steps.beacon.outputs.exit_code == '0'
         run: |
           echo "✓ Scraper ran successfully but found no new episodes to add"
+
+      - name: Fail if schedule pages couldn't be fetched
+        if: steps.beacon.outputs.exit_code != '0'
+        run: |
+          echo "::error::Beacon scraper exited ${{ steps.beacon.outputs.exit_code }} - one or more critrole.com schedule pages were blocked or errored, so those weeks weren't scraped. See the 'Run Beacon scraper' step log and the CHANGELOG entry."
+          exit 1

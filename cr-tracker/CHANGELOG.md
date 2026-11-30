@@ -2,6 +2,19 @@
 
 Weekly scraper runs - which critrole.com schedule pages were checked and what got added, so you can open the same page and compare it against what the scraper actually did that week.
 
+## Run: 2026-11-30
+
+Checked:
+- https://critrole.com/programming-schedule-week-of-november-16th-2026/
+- https://critrole.com/programming-schedule-week-of-november-23rd-2026/
+
+Added (3):
+- [2026-11-20] Creating Characters for Shattered Legends | Session 0
+- [2026-11-27] Shattered Legends (Critical Role X hololive production) | Episode 3
+- [2026-11-27] Critical Role Cooldown | Shattered Legends, Episode 3
+
+Skipped as already tracked: 10
+
 ## Run: 2026-11-24
 
 Checked:

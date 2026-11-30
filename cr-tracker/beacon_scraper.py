@@ -21,10 +21,45 @@ except ImportError:
     import requests
 
 
+class PageNotFoundError(Exception):
+    """The schedule page doesn't exist (yet) - a normal outcome, not an outage."""
+
+
+class BlockedPageError(Exception):
+    """The server answered with an error or bot-challenge page instead of the schedule."""
+
+
+# Titles of Cloudflare's interstitial/challenge pages. These can arrive with a
+# 403 or, after the challenge JS runs in a browser, a 200 - so the status code
+# alone isn't enough to tell a block from a real page.
+_CHALLENGE_TITLE_MARKERS = (
+    'attention required',
+    'just a moment',
+    'checking your browser',
+    'access denied',
+)
+
+
+def check_fetched_page(html, status):
+    """
+    Raise if a fetch didn't return a real page. Without this, a Cloudflare block
+    parses as a schedule with nothing on it and the run quietly logs "Added: none".
+    """
+    if status == 404:
+        raise PageNotFoundError("404 Not Found")
+    if status is not None and status >= 400:
+        raise BlockedPageError(f"HTTP {status}")
+    match = re.search(r'<title[^>]*>(.*?)</title>', html or '', re.IGNORECASE | re.DOTALL)
+    title = match.group(1).strip().lower() if match else ''
+    if any(marker in title for marker in _CHALLENGE_TITLE_MARKERS):
+        raise BlockedPageError(f"challenge page ({title!r})")
+
+
 def fetch_url_with_retry(url, max_retries=3, timeout=30):
     """
     Fetch a URL with retry logic. Uses Playwright if available, otherwise requests.
-    Returns (html_content, success_bool)
+    Returns (html_content, status) where status is 'ok', 'missing' (404) or
+    'blocked' (any other failure: error status, challenge page, network error).
     """
     for attempt in range(max_retries):
         try:
@@ -32,15 +67,18 @@ def fetch_url_with_retry(url, max_retries=3, timeout=30):
                 html = fetch_with_playwright(url, timeout)
             else:
                 html = fetch_with_requests(url, timeout)
-            return html, True
+            return html, 'ok'
+        except PageNotFoundError:
+            return None, 'missing'  # retrying won't make the page exist
         except Exception as e:
             if attempt < max_retries - 1:
                 wait_time = 2 ** attempt  # Exponential backoff: 1, 2, 4 seconds
                 print(f"    Retry {attempt + 1}/{max_retries} after {wait_time}s: {e}")
                 time.sleep(wait_time)
             else:
-                return None, False
-    return None, False
+                print(f"    Giving up: {e}")
+                return None, 'blocked'
+    return None, 'blocked'
 
 
 def fetch_with_playwright(url, timeout=30):
@@ -54,11 +92,11 @@ def fetch_with_playwright(url, timeout=30):
 
         try:
             response = page.goto(url, wait_until='domcontentloaded', timeout=timeout * 1000)
-            if response and response.status == 404:
-                raise Exception("404 Not Found")
             # Wait a moment for dynamic content
             time.sleep(0.5)
-            return page.content()
+            html = page.content()
+            check_fetched_page(html, response.status if response else None)
+            return html
         finally:
             browser.close()
 
@@ -74,9 +112,7 @@ def fetch_with_requests(url, timeout=30):
         'Upgrade-Insecure-Requests': '1'
     }
     response = requests.get(url, headers=headers, timeout=timeout)
-    if response.status_code == 404:
-        raise Exception("404 Not Found")
-    response.raise_for_status()
+    check_fetched_page(response.text, response.status_code)
     return response.text
 
 def generate_schedule_urls(start_date, end_date):
@@ -579,7 +615,12 @@ def extract_beacon_content(html, week_date):
 
 def scrape_beacon_exclusives(start_date_str, end_date_str=None):
     """
-    Scrape all Beacon-exclusive content from programming schedules
+    Scrape all Beacon-exclusive content from programming schedules.
+
+    Returns (content, blocked_urls). blocked_urls lists critrole.com schedule
+    pages that couldn't be read (blocked/errored, not merely 404). Those weeks
+    are effectively unscraped: the beacon.tv copy only server-renders part of
+    the schedule, so a beacon.tv success doesn't cover for them.
     """
     start_date = datetime.strptime(start_date_str, '%Y-%m-%d')
     end_date = datetime.strptime(end_date_str, '%Y-%m-%d') if end_date_str else datetime.now()
@@ -590,12 +631,14 @@ def scrape_beacon_exclusives(start_date_str, end_date_str=None):
     print(f"Found {len(urls)} weekly schedules to check (both critrole.com and beacon.tv)\n")
 
     all_content = []
+    blocked_urls = []
 
     for week_date, url, source in urls:
         # Try both URL formats - with and without ordinal suffix
         url_without_suffix = url.replace('st-', '-').replace('nd-', '-').replace('rd-', '-').replace('th-', '-')
 
         success = False
+        was_blocked = False
 
         for attempt_url in [url, url_without_suffix]:
             if success:
@@ -603,9 +646,9 @@ def scrape_beacon_exclusives(start_date_str, end_date_str=None):
 
             print(f"Fetching {week_date.strftime('%Y-%m-%d')} [{source}]: {attempt_url}")
 
-            html, fetch_success = fetch_url_with_retry(attempt_url, max_retries=2, timeout=15)
+            html, status = fetch_url_with_retry(attempt_url, max_retries=2, timeout=15)
 
-            if fetch_success and html:
+            if status == 'ok' and html:
                 content = extract_beacon_content(html, week_date)
                 if content:
                     print(f"  ✓ Found {len(content)} Beacon-exclusive items")
@@ -613,13 +656,19 @@ def scrape_beacon_exclusives(start_date_str, end_date_str=None):
                 else:
                     print(f"  - No Beacon content found")
                 success = True
+            elif status == 'missing':
+                print(f"  - Not found (trying alternate URL format...)")
             else:
-                print(f"  ✗ Failed to fetch (trying alternate URL format...)")
+                was_blocked = True
+                print(f"  ✗ Blocked or errored (trying alternate URL format...)")
+
+        if source == 'critrole' and was_blocked and not success:
+            blocked_urls.append(url)
 
         # Be nice to the server
         time.sleep(1)
 
-    return all_content
+    return all_content, blocked_urls
 
 def save_to_csv(content, filename='beacon_exclusives.csv'):
     """
@@ -1392,7 +1441,8 @@ _CHANGELOG_HEADER = (
 )
 
 
-def write_changelog_entry(week_urls, new_rows, skipped, changelog_path='CHANGELOG.md'):
+def write_changelog_entry(week_urls, new_rows, skipped, changelog_path='CHANGELOG.md',
+                          blocked_urls=()):
     """
     Prepend a dated entry to CHANGELOG.md summarizing a scraper run. Newest
     entry goes right after the fixed header, so recent weeks are always at
@@ -1403,6 +1453,11 @@ def write_changelog_entry(week_urls, new_rows, skipped, changelog_path='CHANGELO
     if week_urls:
         lines.append("Checked:")
         lines.extend(f"- {url}" for url in week_urls)
+        lines.append("")
+
+    if blocked_urls:
+        lines.append(f"COULD NOT FETCH ({len(blocked_urls)}) - blocked or errored, these weeks were not scraped:")
+        lines.extend(f"- {url}" for url in sorted(blocked_urls))
         lines.append("")
 
     if new_rows:
@@ -1455,7 +1510,7 @@ if __name__ == '__main__':
     print(f"End date: {end_date or 'today'}")
     print("=" * 80 + "\n")
 
-    content = scrape_beacon_exclusives(start_date, end_date)
+    content, blocked_urls = scrape_beacon_exclusives(start_date, end_date)
 
     # Save raw scrape results
     save_to_csv(content)
@@ -1479,4 +1534,12 @@ if __name__ == '__main__':
         url for _, url, source in generate_schedule_urls(urls_start, urls_end)
         if source == 'critrole'
     })
-    write_changelog_entry(week_urls, new_rows, skipped)
+    write_changelog_entry(week_urls, new_rows, skipped, blocked_urls=blocked_urls)
+
+    if blocked_urls:
+        print("\n✗ Could not fetch these schedule pages (blocked or errored):")
+        for url in blocked_urls:
+            print(f"  - {url}")
+        # Exit non-zero (after saving whatever we did get) so the workflow run
+        # goes red instead of reporting a quiet "Added: none".
+        sys.exit(2)

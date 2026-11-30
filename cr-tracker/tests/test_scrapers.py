@@ -12,10 +12,14 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from wiki_scraper import clean_text, parse_date, parse_runtime, sync_c4_cooldowns
+from unittest import mock
+
+import beacon_scraper
 from beacon_scraper import (
     generate_schedule_urls, extract_beacon_content, normalize_live_show_title,
     parse_generic_title, parse_release_date_from_li, is_excluded_from_generic_fallback,
     is_manually_reworded_generic_duplicate,
+    check_fetched_page, BlockedPageError, PageNotFoundError,
 )
 
 
@@ -103,6 +107,48 @@ class TestBeaconScraperHelpers(unittest.TestCase):
                     any(expected_suffix in url for url in critrole_urls),
                     f"Expected {expected_suffix} in URL for {start}"
                 )
+
+
+class TestBlockedPageDetection(unittest.TestCase):
+    """A Cloudflare block must count as a failed fetch, not an empty schedule"""
+
+    CHALLENGE = "<html><head><title>Attention Required! | Cloudflare</title></head></html>"
+    REAL = "<html><head><title>Programming Schedule: Week of November 23rd, 2026 | Critical Role</title></head></html>"
+
+    def test_real_page_passes(self):
+        check_fetched_page(self.REAL, 200)
+
+    def test_403_is_blocked(self):
+        with self.assertRaises(BlockedPageError):
+            check_fetched_page(self.CHALLENGE, 403)
+
+    def test_challenge_page_with_200_is_blocked(self):
+        with self.assertRaises(BlockedPageError):
+            check_fetched_page("<title>Just a moment...</title>", 200)
+
+    def test_404_is_missing_not_blocked(self):
+        with self.assertRaises(PageNotFoundError):
+            check_fetched_page("<title>Page not found</title>", 404)
+
+    def test_scrape_reports_blocked_critrole_weeks_only(self):
+        def fake_fetch(url, max_retries=3, timeout=30):
+            if 'critrole.com' in url:
+                return None, 'blocked'
+            return None, 'missing'
+
+        with mock.patch.object(beacon_scraper, 'fetch_url_with_retry', side_effect=fake_fetch), \
+                mock.patch.object(beacon_scraper.time, 'sleep'):
+            content, blocked = beacon_scraper.scrape_beacon_exclusives('2026-11-23', '2026-11-23')
+
+        self.assertEqual(content, [])
+        self.assertEqual(blocked, ['https://critrole.com/programming-schedule-week-of-november-23rd-2026/'])
+
+    def test_scrape_404_week_is_not_reported(self):
+        with mock.patch.object(beacon_scraper, 'fetch_url_with_retry', return_value=(None, 'missing')), \
+                mock.patch.object(beacon_scraper.time, 'sleep'):
+            _, blocked = beacon_scraper.scrape_beacon_exclusives('2026-11-30', '2026-11-30')
+
+        self.assertEqual(blocked, [])
 
 
 class TestSyncC4Cooldowns(unittest.TestCase):
