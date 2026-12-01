@@ -2,6 +2,24 @@
 
 Weekly scraper runs - which critrole.com schedule pages were checked and what got added, so you can open the same page and compare it against what the scraper actually did that week.
 
+## Run: 2026-12-01
+
+Checked:
+- https://critrole.com/programming-schedule-week-of-november-16th-2026/
+- https://critrole.com/programming-schedule-week-of-november-23rd-2026/
+- https://critrole.com/programming-schedule-week-of-november-30th-2026/
+- https://critrole.com/programming-schedule-week-of-november-9th-2026/
+
+Added (6):
+- [2026-11-30] Backstage Pass – Grog’s Holiday Adventure!: Texas Live Show 2026
+- [2026-12-02] Season 4, Episode 3
+- [2026-12-03] C4E45 Cooldown
+- [2026-12-03] Campaign 4 Episode 45
+- [2026-12-04] Episode 4
+- [2026-12-04] Cooldown: (Shattered Legends) Episode 4
+
+Skipped as already tracked: 24
+
 ## Run: 2026-11-30
 
 Checked:
