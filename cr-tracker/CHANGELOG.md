@@ -2,6 +2,25 @@
 
 Weekly scraper runs - which critrole.com schedule pages were checked and what got added, so you can open the same page and compare it against what the scraper actually did that week.
 
+## Run: 2026-12-08
+
+Checked:
+- https://critrole.com/programming-schedule-week-of-december-7th-2026/
+- https://critrole.com/programming-schedule-week-of-november-16th-2026/
+- https://critrole.com/programming-schedule-week-of-november-23rd-2026/
+- https://critrole.com/programming-schedule-week-of-november-30th-2026/
+
+Added (7):
+- [2026-12-07] ACQ-INC E05 | Down the Yellow Brick Chute: Acquisitions Inc LIVE at PAX Unplugged 2026
+- [2026-12-08] The Taste of Tal'Dorei One-Shot Sponsored by eBay Live
+- [2026-12-10] C4E46 Cooldown
+- [2026-12-10] Campaign 4 Episode 46
+- [2026-12-11] Grog's Holiday Adventure! | Fort Worth Live Show 2026 | Beacon
+- [2026-12-11] Episode 5
+- [2026-12-11] Cooldown: (Shattered Legends) Episode 5
+
+Skipped as already tracked: 25
+
 ## Run: 2026-12-01
 
 Checked:
