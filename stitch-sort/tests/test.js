@@ -201,6 +201,53 @@ test('sizes: picks the chosen size everywhere', () => {
   assert.ok(r.entries.some(e => e.kind === 'check' && e.ok === true && e.n === 28));
 });
 
+test('sizes: unnamed sizes are labeled by their cast-on count', () => {
+  const r = result(MESSY);
+  assert.equal(r.sizes.labelKind, 'stitches');
+  assert.deepEqual(r.sizes.labels, ['24 sts', '28 sts', '32 sts']);
+  assert.ok(r.assumptions.some(a => /the size that uses 24 sts/.test(a)));
+});
+
+test('sizes: cast-on with repeated counts falls back to the first distinct group', () => {
+  const t = `Chain 48 (48, 54) sts.
+Pick up and knit 132 (144, 162) sts.
+Row 1 (RS): knit.`;
+  assert.deepEqual(result(t).sizes.labels, ['132 sts', '144 sts', '162 sts']);
+});
+
+test('sizes: names from a "Sizes:" line', () => {
+  const t = `Sizes: XS (S, M, L)
+Cast on 60 (64, 68, 72) sts.
+Row 1: knit.`;
+  const r = result(t, { size: 2 });
+  assert.equal(r.sizes.labelKind, 'name');
+  assert.deepEqual(r.sizes.labels, ['XS', 'S', 'M', 'L']);
+  assert.ok(r.assumptions.some(a => /numbers for M\./.test(a)));
+});
+
+test('sizes: names from a measurement line, with units', () => {
+  const t = `To fit bust: 32 (36, 40) in
+Finished chest circumference: 34 (38, 42)"
+Cast on 80 (90, 100) sts.
+Row 1: knit.`;
+  assert.deepEqual(result(t).sizes.labels, ['32 in', '36 in', '40 in']);
+  const t2 = `Finished chest circumference: 34 (38, 42)"
+Cast on 80 (90, 100) sts.
+Row 1: knit.`;
+  assert.deepEqual(result(t2).sizes.labels, ['34"', '38"', '42"']);
+  const t3 = `Age: 6 mo (12 mo, 2T)
+Cast on 40 (44, 48) sts.
+Row 1: knit.`;
+  assert.deepEqual(result(t3).sizes.labels, ['6 mo', '12 mo', '2T']);
+});
+
+test('sizes: groups below the first row are never taken as names', () => {
+  const t = `Cast on 40 (44, 48) sts.
+Row 1: knit.
+Finished size: 10 (11, 12) in wide.`;
+  assert.equal(result(t).sizes.labelKind, 'stitches');
+});
+
 test('junk lines (chart numbers, key, page footer) are skipped and reported', () => {
   const r = result(MESSY);
   assert.equal(r.skipped.length, 9);

@@ -517,13 +517,66 @@
     const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
     if (!best) return null;
     const count = +best[0];
-    let labels = null;
-    const lm = text.match(/^\s*(?:finished\s+)?sizes?\s*:?\s*([^\n]+)$/im);
-    if (lm) {
-      const parts = lm[1].replace(/[()\[\]]/g, ',').split(/\s*,\s*|\s+\/\s+/).map(s => s.trim()).filter(Boolean);
-      if (parts.length === count) labels = parts;
+    const named = sizeNames(text, count);
+    if (named) return { count, labels: named, labelKind: 'name' };
+    const sts = sizeStitchLabels(text, count);
+    if (sts) return { count, labels: sts, labelKind: 'stitches' };
+    return { count, labels: null, labelKind: null };
+  }
+
+  const distinct = a => new Set(a.map(s => s.toLowerCase())).size === a.length;
+
+  /** Names from the pattern's header: "Sizes: XS (S, M, L)", "To fit bust: 32 (36, 40) in", "6 mo (12 mo, 2T)". */
+  function sizeNames(text, count) {
+    const lines = text.replace(/\r/g, '').split('\n').map(l => l.trim());
+    // Only look above the first row: size groups further down are stitch counts.
+    const firstRow = lines.findIndex(l => parseHeader(l) || /^(?:row|rnd|round)s?\s*\d/i.test(l));
+    const head = firstRow < 0 ? lines : lines.slice(0, firstRow);
+
+    // "Sizes: XS, S, M, L" / "Size: Small (Medium, Large)"
+    for (const l of head) {
+      const m = l.match(/^(?:finished\s+)?sizes?\s*:?\s*(.+)$/i);
+      if (!m) continue;
+      const parts = m[1].replace(/[()\[\]]/g, ',').split(/\s*,\s*|\s+\/\s+/).map(s => s.trim()).filter(Boolean);
+      if (parts.length === count && distinct(parts) && parts.every(p => p.length <= 16)) return parts;
     }
-    return { count, labels };
+
+    // A measurement line: the first "a (b, c)" group with the right number of sizes.
+    const SIZE_WORD = /\b(?:sizes?|to\s+fit|fits|bust|chest|hips?|waist|head|circumference|finished|measurements?|ages?)\b/i;
+    const UNIT = '(?:in(?:ches)?|cm|mm|mos?|months?|yrs?|years?|["”])';
+    const GROUP = new RegExp(`([^\\s(),:;\\[\\]]+(?:\\s+${UNIT}(?![a-z]))?)\\s*[(\\[]([^()\\[\\]]+)[)\\]]\\s*(${UNIT}(?![a-z]))?`, 'gi');
+    const lineRank = l => /\bsizes?\b|\bto\s+fit\b|\bfits\b|\bages?\b/i.test(l) ? 0 : 1;
+    const candidates = head.filter(l => SIZE_WORD.test(l)).sort((a, b) => lineRank(a) - lineRank(b));
+    for (const l of candidates) {
+      GROUP.lastIndex = 0;
+      let m;
+      while ((m = GROUP.exec(l))) {
+        const parts = [m[1], ...m[2].split(/\s*,\s*/)].map(s => s.trim());
+        if (parts.length !== count || !parts.every(p => p && p.length <= 16) || !distinct(parts)) continue;
+        const unit = m[3] ? m[3].trim() : '';
+        const tight = /^["”]$/.test(unit);
+        return parts.map(p => unit && /^[\d.]+$/.test(p) ? (tight ? p + unit : `${p} ${unit}`) : p);
+      }
+    }
+    return null;
+  }
+
+  /** No names in the pattern: label each size by a stitch count it uses ("48 sts"), cast-on first. */
+  function sizeStitchLabels(text, count) {
+    const groups = [];
+    const re = new RegExp(SIZE_SRC + '\\s*(sts?|stitches|ch)?', 'gi');
+    let m;
+    while ((m = re.exec(text))) {
+      const vals = [m[1], ...m[2].split(/\s*,\s*/)];
+      if (vals.length !== count || !vals.every(v => /^\d/.test(v)) || !distinct(vals)) continue;
+      const before = text.slice(Math.max(0, m.index - 40), m.index);
+      const lineStart = before.slice(before.lastIndexOf('\n') + 1);
+      const castOn = /\b(?:co|cast\s+on|caston|chain|ch|pick\s+up(?:\s+and\s+knit)?)\s*$/i.test(lineStart);
+      groups.push({ vals, rank: castOn ? 0 : m[3] ? 1 : 2, at: m.index });
+    }
+    if (!groups.length) return null;
+    groups.sort((a, b) => a.rank - b.rank || a.at - b.at);
+    return groups[0].vals.map(v => `${v} sts`);
   }
 
   function applySize(text, idx, count) {
@@ -1514,8 +1567,11 @@
       sizes: sizes ? { ...sizes, index: sizeIdx } : null };
     const assume = t => { if (!result.assumptions.includes(t)) result.assumptions.push(t); };
     if (sizes) {
-      const name = sizes.labels ? sizes.labels[sizeIdx] : `size ${sizeIdx + 1}`;
-      assume(`This pattern has ${sizes.count} sizes. I'm showing the numbers for ${name}. You can change the size in the settings.`);
+      const name = sizes.labelKind === 'name' ? sizes.labels[sizeIdx]
+        : sizes.labelKind === 'stitches' ? `the size that uses ${sizes.labels[sizeIdx]}`
+        : `size ${sizeIdx + 1}`;
+      const how = sizes.labelKind === 'stitches' ? ` The pattern doesn't name its sizes, so the size buttons show a stitch count from each one.` : '';
+      assume(`This pattern has ${sizes.count} sizes. I'm showing the numbers for ${name}.${how} You can change the size in the settings.`);
     }
     if (skipped.length) {
       const sample = skipped.slice(0, 6).map(x => `"${x}"`).join(', ');
