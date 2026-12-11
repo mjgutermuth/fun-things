@@ -422,6 +422,9 @@ class TestGenericFallback(unittest.TestCase):
         self.assertTrue(is_excluded_from_generic_fallback('UNEND | Season 3 Roundtable'))
         self.assertTrue(is_excluded_from_generic_fallback('Critical Role Abridged'))
         self.assertTrue(is_excluded_from_generic_fallback('Something is coming…'))
+        self.assertTrue(is_excluded_from_generic_fallback(
+            'ACQ-INC E05 | Down the Yellow Brick Chute: Acquisitions Inc LIVE at PAX Unplugged 2026'))
+        self.assertTrue(is_excluded_from_generic_fallback('Acquisitions Incorporated: The Series'))
 
     def test_does_not_exclude_bonus_content_of_in_scope_series(self):
         # Bonus/tutorial segments of an in-scope series aren't third-party -

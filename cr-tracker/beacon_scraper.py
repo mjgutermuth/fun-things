@@ -1075,6 +1075,8 @@ EXCLUDED_TITLE_KEYWORDS = [
     'unend season',
     'critical role abridged',
     'something is coming',
+    'acquisitions inc',  # also covers "Acquisitions Incorporated"
+    'acq-inc',
 ]
 
 
