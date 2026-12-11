@@ -139,7 +139,7 @@ textarea {
 .rep { font-size: 0.65rem; color: var(--muted); background: #f4f4f5; padding: 0.1rem 0.45rem; border-radius: 999px; }
 
 .row-body { display: flex; align-items: baseline; gap: 0.75rem; padding-left: 2.5rem; }
-.instr { flex: 1; font-size: 0.9rem; line-height: 1.85; }
+.instr { flex: 1; font-size: 0.9rem; line-height: 1.85; font-family: 'carbona-variable', system-ui, sans-serif; }
 .count { font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
 
 .st { padding: 0.05rem 0.2rem; border-radius: 4px; }
