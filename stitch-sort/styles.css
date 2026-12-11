@@ -79,11 +79,15 @@ select, input[type=number] {
     border: 1.5px solid var(--line); border-radius: 8px; padding: 0.35rem 0.5rem; background: white;
 }
 input[type=number] { width: 5.5rem; }
+/* Anywhere the user types gets Carbona (cleaner for entered text); everything else stays Labnote. */
+textarea, input[type=number], input[type=text], .chart-name {
+    font-family: 'carbona-variable', system-ui, sans-serif;
+}
 select:focus, input:focus, textarea:focus { outline: none; border-color: var(--purple); }
 
 textarea {
     width: 100%; min-height: 300px; resize: vertical;
-    font-family: inherit; font-size: 0.8rem; line-height: 1.6; color: var(--ink);
+    font-size: 0.8rem; line-height: 1.6; color: var(--ink);
     border: 1.5px solid var(--line); border-radius: 10px; padding: 0.8rem; background: #fdfcff;
 }
 
@@ -233,7 +237,7 @@ footer { text-align: center; color: var(--faint); font-size: 0.7rem; padding: 2.
 .chart-ed { margin-top: 1rem; }
 .chart-ed-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
 .chart-word { font-weight: 700; font-size: 0.85rem; }
-.chart-name { font-family: inherit; font-weight: 700; font-size: 0.85rem; width: 2.6em; text-align: center; border: 1px solid #e5e7eb; border-radius: 6px; padding: 0.15rem; }
+.chart-name { font-weight: 700; font-size: 0.85rem; width: 2.6em; text-align: center; border: 1px solid #e5e7eb; border-radius: 6px; padding: 0.15rem; }
 .chart-num { font-size: 0.7rem; color: var(--muted); }
 .chart-num input { width: 3.6em; }
 .chart-tools { margin-left: auto; display: flex; gap: 0.3rem; }
