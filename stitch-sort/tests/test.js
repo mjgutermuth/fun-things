@@ -528,6 +528,9 @@ test('template + chart: rows written out with the chart repeated between the edg
   });
   if (hito) test('[private] hitofude PDF: sizes named, Chart A read, schematic dropped', () => {
     const r = result(hito);
+    // The capitals title on line 1 doesn't end the info before "SIZES:" (byline and blurb come between).
+    assert.equal(r.info.title, 'HITOFUDECARDIGAN');
+    assert.deepEqual(r.info.fields.map(f => f.label), ['Designer', 'Sizes', 'Finished measurements', 'Yarn', 'Needles', 'Notions', 'Gauge']);
     assert.deepEqual(r.sizes.labels, ['XS', 'S', 'M', 'L', 'XL', 'XXL']);
     assert.deepEqual(r.missingCharts, ['B', 'C', 'D', 'E']);
     assert.ok(!r.entries.some(e => /BACK NECK|a a 86cm|36¼/.test(e.text || '')));

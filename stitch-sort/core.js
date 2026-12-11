@@ -759,7 +759,8 @@
     while (end < lines.length) {
       const l = lines[end];
       const heading = isHeadingLine(l) && !INFO_START.test(l);
-      if (heading && infoSoon(end)) { end++; continue; }
+      // The first line is the title, even in capitals ("HITOFUDECARDIGAN"); the byline and blurb can follow before "SIZES:".
+      if (heading && (end === 0 || infoSoon(end))) { end++; continue; }
       // In an abbreviation list, "Step 1: …" explaining a stitch isn't a row, and "RS : right side" is an entry.
       if (!inAbbr && (parseHeader(l) || parseCastOn(l, craft))) break;
       if (heading || /^notes?\s*:/i.test(l)) break;
@@ -785,6 +786,8 @@
         field = info.fields.find(f => f.label === label);
         if (!field) info.fields.push(field = { label, lines: [] });
         if (value) field.lines.push(value);
+      } else if (i === 0 && !info.title && isHeadingLine(l) && l.length <= 80) {
+        info.title = l;   // a title set in capitals
       } else if (/^(?:instructions|pattern|directions|method|notes?|description|about)\.?$/i.test(l) || (isHeadingLine(l) && !field)) {
         // a lone "Instructions" or "Notes", or a section heading like "GET READY", between parts of the info
       } else if (isHeadingLine(l) && field) {
