@@ -312,6 +312,15 @@ Row 1: knit.`;
   assert.deepEqual(f['Finished measurements'], ['Body width 42 cm / 15¼”', 'Refer to the diagram.']);
 });
 
+test('pattern info: sizes in two units become one line per size', () => {
+  const t = `SIZES: Bust XS 73-84 (S 85-96, M 97-108) cm / XS 28¾-32¾ (S 32-37, M 37½-41¼)”
+Cast on 40 (44, 48) sts.
+Row 1: knit.`;
+  const f = result(t).info.fields[0];
+  assert.equal(f.of, 'bust');
+  assert.deepEqual(f.items, ['XS: 73-84 cm / 28¾-32¾”', 'S: 85-96 cm / 32-37”', 'M: 97-108 cm / 37½-41¼”']);
+});
+
 test('pattern info: a pattern that opens with a plain note keeps it as a note', () => {
   const r = result(MESSY);
   assert.equal(r.info, null);

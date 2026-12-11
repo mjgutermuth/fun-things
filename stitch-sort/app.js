@@ -271,11 +271,15 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
     info.about.forEach(t => $('infoAbout').appendChild(el('p', null, t)));
     $('infoFields').innerHTML = '';
     info.fields.forEach(f => {
-      $('infoFields').appendChild(el('dt', null, f.label.toLowerCase()));
+      const dt = el('dt', null, f.label.toLowerCase());
+      if (f.of) dt.appendChild(el('span', 'info-of', f.of));
+      $('infoFields').appendChild(dt);
       const dd = el('dd');
       if (f.items.length > 1) {
         const ul = el('ul');
-        f.items.forEach(x => ul.appendChild(el('li', null, x)));
+        // Highlight the size being shown ("M: 97-108 cm / …").
+        const chosen = f.label === 'Sizes' && last.sizes && last.sizes.labelKind === 'name' ? last.sizes.labels[last.sizes.index] : null;
+        f.items.forEach(x => ul.appendChild(el('li', chosen && x.startsWith(chosen + ':') ? 'on' : null, x)));
         dd.appendChild(ul);
       } else dd.textContent = f.value;
       $('infoFields').appendChild(dd);

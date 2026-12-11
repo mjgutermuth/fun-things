@@ -695,6 +695,9 @@
     info.fields.forEach(f => {
       f.value = f.value.replace(/\s+/g, ' ').trim();
       f.items = infoItems(f.label, f.value);
+      // What the sizes measure ("Bust"), shown next to the label rather than as an item.
+      const t = f.label === 'Sizes' && sizeTable(f.value);
+      f.of = t && t.what ? t.what.toLowerCase() : null;
     });
     return { info, rest: lines.slice(end) };
   }
@@ -722,7 +725,35 @@
    * One info value as a short list: a sentence per item, then by field —
    * "XS … cm / XS … in" → one line per unit; "5 markers, crochet hook, …" → one line per thing.
    */
+  /**
+   * "Bust XS 73-84 (S 85-96, M 97-108) cm / XS 28¾-32¾ (S 32-37, M 37½-41¼)”"
+   * → { what: 'Bust', items: ['XS: 73-84 cm / 28¾-32¾”', 'S: 85-96 cm / 32-37”', …] }
+   * null when the value isn't laid out that way.
+   */
+  function sizeTable(value) {
+    const M = '[\\d.¼½¾⅛⅜⅝⅞]+(?:\\s*[-–~]\\s*[\\d.¼½¾⅛⅜⅝⅞]+)?';
+    const part = new RegExp(`^(?:([A-Za-z][A-Za-z ]*?)\\s+)?([A-Z0-9]{1,4})\\s+(${M})\\s*\\(([^()]*)\\)\\s*(cm|mm|in(?:ches)?|["”])?\\.?$`);
+    const one = new RegExp(`^([A-Z0-9]{1,4})\\s+(${M})$`);
+    const groups = splitTopLevel(value, /\s+\/\s+/).map(p => {
+      const m = p.match(part);
+      if (!m) return null;
+      const rest = m[4].split(/\s*,\s*/).map(x => x.match(one));
+      if (!rest.every(Boolean)) return null;
+      const unit = m[5] || '';
+      const withUnit = v => !unit ? v : /["”]/.test(unit) ? v + unit : `${v} ${unit}`;
+      return { what: m[1] || null, names: [m[2], ...rest.map(r => r[1])], vals: [m[3], ...rest.map(r => r[2])].map(withUnit) };
+    });
+    if (!groups.length || !groups.every(Boolean)) return null;
+    const names = groups[0].names;
+    if (!groups.every(g => g.names.join() === names.join()) || !distinct(names)) return null;
+    return { what: groups.find(g => g.what)?.what || null, items: names.map((n, i) => `${n}: ${groups.map(g => g.vals[i]).join(' / ')}`) };
+  }
+
   function infoItems(label, value) {
+    if (label === 'Sizes') {
+      const t = sizeTable(value);
+      if (t) return t.items;
+    }
     // Sentences, but not after "col." / "approx." / "e.g." and the like.
     let items = splitTopLevel(value, /(?<![\s(](?:col|cols|approx|no|nos|vol|ca|incl|e\.g|i\.e|etc|st|sts))[.!?;]\s+(?=[A-Z0-9])/i)
       .map((x, i, a) => i < a.length - 1 && !/[.!?;]$/.test(x) ? x + '.' : x);
@@ -2362,7 +2393,11 @@
     if (info) {
       if (info.title) lines.push(info.title);
       lines.push(...info.about);
-      info.fields.forEach(f => f.items.length > 1 ? lines.push(`${f.label}:`, ...f.items.map(x => `  • ${x}`)) : lines.push(`${f.label}: ${f.value}`));
+      info.fields.forEach(f => {
+        const label = f.of ? `${f.label} (${f.of})` : f.label;
+        if (f.items.length > 1) lines.push(`${label}:`, ...f.items.map(x => `  • ${x}`));
+        else lines.push(`${label}: ${f.value}`);
+      });
       lines.push('');
     }
     for (const e of result.entries) {

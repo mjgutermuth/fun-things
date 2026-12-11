@@ -226,6 +226,9 @@ footer { text-align: center; color: var(--faint); font-size: 0.7rem; padding: 2.
 .info-fields li { position: relative; padding-left: 0.85rem; }
 .info-fields li + li { margin-top: 0.15rem; }
 .info-fields li::before { content: '•'; position: absolute; left: 0; color: var(--purple); }
+.info-fields li.on { font-weight: 700; }
+.info-fields li.on::before { content: '▸'; }
+.info-of { display: block; font-size: 0.62rem; color: var(--faint); }
 @media print { .info { background: none; border: none; padding: 0; } .info-about { display: none; } }
 
 /* ── pattern notes from real patterns ── */
