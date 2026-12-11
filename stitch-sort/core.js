@@ -815,8 +815,55 @@
       // What the sizes measure ("Bust"), shown next to the label rather than as an item.
       const t = f.label === 'Sizes' && sizeTable(f.value);
       f.of = t && t.what ? t.what.toLowerCase() : null;
+      if (f.label === 'Abbreviations') trimAbbreviations(f);
     });
+    info.fields = info.fields.filter(f => f.items.length);
     return { info, rest: lines.slice(end) };
+  }
+
+  // Words an abbreviation list spells out that need no explaining.
+  const PLAIN_ABBR = new Set('cm mm in inch inches l r lh rh dec inc st sts rnd rnds row rows rep reps mc cc approx beg rem cont foll tog yd yds g oz m alt pat patt rs ws co bo est'.split(' '));
+  // Words that say the same thing our key says in other words ("right slanting decrease" ≈ "Takes away 1 stitch. Leans right.").
+  const SAME_WORDS = /^(?:knit|purl|slip|stitch|stitches|together|increases?|decreases?|slant\w*|lean\w*|right|left|single|double|front|back|into|with|from|then|needle|place|marker|round|rounds|centimeters?|inches|cast|bind)$/i;
+
+  function knownDef(abbr) {
+    const id = abbr.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[‘’'".]/g, '').trim();
+    if (PLAIN_ABBR.has(id)) return '';
+    const look = k => (KNIT[k] && KNIT[k].def) || (KNIT_MODS[k] && KNIT_MODS[k].def) || (CROCHET[k] && CROCHET[k].def) || (GENERAL[k] && GENERAL[k].def)
+      || (GENERAL[k.toUpperCase()] && GENERAL[k.toUpperCase()].def);
+    const cab = id.match(/^(?:c|t)(\d+)(f|b|l|r)(\.?p)?$/);
+    if (cab) return cableDef({ n: +cab[1], dir: /[br]/.test(cab[2]) ? 'back' : 'front', purl: !!cab[3] });
+    return look(id) || look(id.replace(/\d+$/, '')) || null;
+  }
+
+  /**
+   * The pattern's abbreviation list, cut to what the key below doesn't already say: entries we don't
+   * know ("idi"), or whose meaning adds something ("sl1 – slip 1 purlwise"). An entry's explanation
+   * lines ("Step 1: …") stay with it as details.
+   */
+  function trimAbbreviations(f) {
+    const ENTRY = /^([^\s:–—]{1,14})\s*(?:[–—-]|:)\s+(.+?):?$/;
+    const entries = [];
+    for (const l of f.lines) {
+      const m = l.match(ENTRY);
+      if (m && /^[\w(*]/.test(m[1]) && !/^(?:step|option|or)$/i.test(m[1])) entries.push({ abbr: m[1], def: m[2], line: l, details: [] });
+      else if (entries.length) entries[entries.length - 1].details.push(l.replace(/^-?OR-\s*/, 'Or ').replace(/^\s*(\w)/, (_, c) => c.toUpperCase()));
+      else entries.push({ abbr: null, line: l, details: [] });
+    }
+    const stem = w => w.toLowerCase().slice(0, 5);
+    const keep = entries.filter(e => {
+      if (!e.abbr) return true;
+      const ours = knownDef(e.abbr);
+      if (ours == null) return true;           // not one we explain
+      if (ours === '') return false;           // a plain word: "cm", "RS"
+      if (e.details.length) return true;       // the pattern explains its own way of doing it
+      const have = new Set((ours.match(/[A-Za-z]{4,}/g) || []).map(stem));
+      return (e.def.match(/[A-Za-z]{4,}/g) || []).some(w => !SAME_WORDS.test(w) && !have.has(stem(w)));
+    });
+    f.items = keep.map(e => e.line.replace(/:$/, ''));
+    f.details = keep.map(e => e.details);
+    f.value = f.items.join('; ');
+    if (keep.length < entries.length) f.of = 'only ones not in the key';
   }
 
   /** Split s at each separator match that sits outside parentheses. */
@@ -2024,9 +2071,12 @@
     for (const item of program) {
       if (item.type === 'castOn') {
         if (!castOnFromUser) {
-          setCount(item.n, E && item.n ? `The cast-on of ${item.n} includes the ${E} edge stitches on each side, so the pattern itself works over ${item.n - 2 * E}.` : null);
+          // The edge stitches are extra, outside the pattern ("each side, if not in the pattern"), so they go on top of its cast-on.
+          setCount(item.n + 2 * E, E && item.n ? `You added ${E} edge stitches on each side, so I added them to the pattern's cast-on: ${item.n} + ${2 * E} = ${item.n + 2 * E} sts. The pattern's own stitch counts get the same ${2 * E} added.` : null);
         }
-        result.entries.push({ kind: 'castOn', n: item.n, foundation: item.foundation, ring: item.ring, pickup: item.pickup, raw: item.raw });
+        const withEdges = !castOnFromUser && E && item.n;
+        result.entries.push({ kind: 'castOn', n: withEdges ? item.n + 2 * E : item.n, foundation: item.foundation, ring: item.ring, pickup: item.pickup,
+          raw: withEdges ? `${item.raw.replace(/\.$/, '')} + ${E} edge sts on each side = ${item.n + 2 * E} sts.` : item.raw });
         if (item.pickup) result.used.add('k:pu');
         if (item.foundation) result.used.add('c:ch');
         if (item.ring) result.used.add('c:ring');
@@ -2046,8 +2096,9 @@
       }
       if (item.type === 'check') {
         const have = faces ? countSts(faces) + 2 * E : null;
-        if (have == null) { setCount(item.n); result.entries.push({ kind: 'check', n: item.n, ok: null }); }
-        else result.entries.push({ kind: 'check', n: item.n, have, ok: have === item.n });
+        const n = item.n + 2 * E;
+        if (have == null) { setCount(n); result.entries.push({ kind: 'check', n, edges: 2 * E, ok: null }); }
+        else result.entries.push({ kind: 'check', n, edges: 2 * E, have, ok: have === n });
         continue;
       }
       if (item.type === 'assume') { assume(item.text); continue; }
@@ -2213,12 +2264,14 @@
       } else { lastCharts = {}; lastChartOps = null; lastTemplate = null; }
       if (ctx.produced.includes(MARK) || (ctx.queue && ctx.queue.includes(MARK))) everMarkers = true;
       let count = faces ? countSts(faces) + 2 * E : null;
-      if (expected != null) {
-        if (count != null && count !== expected) {
-          ctx.warnings.push(`The pattern says ${expected} sts at the end of this ${isRound ? 'round' : 'row'}, but I count ${count}.`);
+      // The pattern's "(N sts)" doesn't count the edge stitches added on top of it.
+      const want = expected != null ? expected + 2 * E : null;
+      if (want != null) {
+        if (count != null && count !== want) {
+          ctx.warnings.push(`The pattern says ${expected} sts at the end of this ${isRound ? 'round' : 'row'}${E ? ` (${want} with your edge sts)` : ''}, but I count ${count}.`);
         } else if (count == null) {
-          setCount(expected);
-          count = expected;
+          setCount(want);
+          count = want;
         }
       }
 
@@ -2383,7 +2436,10 @@
   function renderRow(entry, result, opts = {}) {
     const style = opts.style || 'abbr';
     const keepEdges = !!opts.keepEdges;
-    const nodes = [...(entry.edgeL ? [entry.edgeL] : []), ...entry.tree, ...(entry.edgeR ? [entry.edgeR] : [])];
+    // The right edge goes before a remark that ends the row ("Knit (garter border)").
+    let tail = entry.tree.length;
+    while (tail > 0 && entry.tree[tail - 1].remark) tail--;
+    const nodes = [...(entry.edgeL ? [entry.edgeL] : []), ...entry.tree.slice(0, tail), ...(entry.edgeR ? [entry.edgeR] : []), ...entry.tree.slice(tail)];
     const mode = opts.repeats || 'auto';
     if (mode === 'auto') {
       // Write repeats out in full unless that makes the row too long to follow.
@@ -2466,8 +2522,12 @@
   }
 
   /** Join segments: a chart label ("Chart A row 1:") runs straight into what follows. */
-  function sepAfter(seg) { return seg && seg.cls === 'chartref' && /:$/.test(seg.text) ? ' ' : ', '; }
-  function joinSegs(segs) { return segs.map((s, i) => s.text + (i < segs.length - 1 ? sepAfter(s) : '')).join(''); }
+  // A remark that ends the row reads as an aside: "k23 (garter border)", not "k23, (garter border)".
+  function sepAfter(seg, next, isLast) {
+    if (seg && seg.cls === 'chartref' && /:$/.test(seg.text)) return ' ';
+    return next && next.cls === 'remark' && isLast ? ' ' : ', ';
+  }
+  function joinSegs(segs) { return segs.map((s, i) => s.text + (i < segs.length - 1 ? sepAfter(s, segs[i + 1], i + 1 === segs.length - 1) : '')).join(''); }
 
   function chartToPhrase(to) {
     const ord = k => { const v = k % 100; return k + (v >= 11 && v <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][k % 10] || 'th'); };
@@ -2664,9 +2724,10 @@
   function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : s; }
 
   function checkText(e) {
-    if (e.ok === true) return `✓ The pattern says you should have ${e.n} sts now. That matches my count.`;
-    if (e.ok === false) return `⚠ The pattern says you should have ${e.n} sts now, but I count ${e.have}.`;
-    return `The pattern says you should have ${e.n} sts now.`;
+    const says = e.edges ? `The pattern says you should have ${e.n - e.edges} sts now (${e.n} with your edge sts)` : `The pattern says you should have ${e.n} sts now`;
+    if (e.ok === true) return `✓ ${says}. That matches my count.`;
+    if (e.ok === false) return `⚠ ${says}, but I count ${e.have}.`;
+    return `${says}.`;
   }
 
   /** Plain-text version for copying. */
@@ -2678,7 +2739,8 @@
       lines.push(...info.about);
       info.fields.forEach(f => {
         const label = f.of ? `${f.label} (${f.of})` : f.label;
-        if (f.items.length > 1) lines.push(`${label}:`, ...f.items.map(x => `  • ${x}`));
+        if (f.items.length > 1 || (f.details && f.details.some(d => d.length)))
+          lines.push(`${label}:`, ...f.items.flatMap((x, i) => [`  • ${x}`, ...((f.details && f.details[i]) || []).map(d => `      ${d}`)]));
         else lines.push(`${label}: ${f.value}`);
       });
       lines.push('');

@@ -275,11 +275,20 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
       if (f.of) dt.appendChild(el('span', 'info-of', f.of));
       $('infoFields').appendChild(dt);
       const dd = el('dd');
-      if (f.items.length > 1) {
+      if (f.items.length > 1 || (f.details && f.details.some(d => d.length))) {
         const ul = el('ul');
         // Highlight the size being shown ("M: 97-108 cm / …").
         const chosen = f.label === 'Sizes' && last.sizes && last.sizes.labelKind === 'name' ? last.sizes.labels[last.sizes.index] : null;
-        f.items.forEach(x => ul.appendChild(el('li', chosen && x.startsWith(chosen + ':') ? 'on' : null, x)));
+        f.items.forEach((x, i) => {
+          const more = f.details && f.details[i];
+          if (!more || !more.length) { ul.appendChild(el('li', chosen && x.startsWith(chosen + ':') ? 'on' : null, x)); return; }
+          // A stitch the pattern explains at length ("idi" and its steps): folded under its name.
+          const li = el('li'), det = el('details', 'info-more');
+          det.appendChild(el('summary', null, x));
+          more.forEach(t => det.appendChild(el('p', null, t)));
+          li.appendChild(det);
+          ul.appendChild(li);
+        });
         dd.appendChild(ul);
       } else dd.textContent = f.value;
       $('infoFields').appendChild(dd);
@@ -328,7 +337,7 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
     const segs = StitchSort.renderRow(e, result, renderOpts());
     segs.forEach((s, i) => {
       instr.appendChild(segEl(s, defs));
-      if (i < segs.length - 1) instr.appendChild(document.createTextNode(StitchSort.sepAfter(s)));
+      if (i < segs.length - 1) instr.appendChild(document.createTextNode(StitchSort.sepAfter(s, segs[i + 1], i + 1 === segs.length - 1)));
     });
     body.appendChild(instr);
     if (e.count != null) body.appendChild(el('span', 'count', `${e.count} sts`));
@@ -356,7 +365,7 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
       if (!s.bare) span.appendChild(document.createTextNode('('));
       s.inner.forEach((x, i) => {
         span.appendChild(segEl(x, defs));
-        if (i < s.inner.length - 1) span.appendChild(document.createTextNode(StitchSort.sepAfter(x)));
+        if (i < s.inner.length - 1) span.appendChild(document.createTextNode(StitchSort.sepAfter(x, s.inner[i + 1], false)));
       });
       if (!s.bare) span.appendChild(el('span', 'times', s.text.slice(s.text.lastIndexOf(')'))));
       return span;

@@ -148,7 +148,20 @@ test('"to last N sts" inside a star repeat divides evenly (no false warning)', (
 
 test('bracketed remark is kept as a note, not an unknown stitch', () => {
   const r = rows(`CO 10.\nRows 1-2: Knit (garter border).`);
-  assert.equal(r[0], 'Row 1 (RS): k10, (garter border) (10 sts)');
+  assert.equal(r[0], 'Row 1 (RS): k10 (garter border) (10 sts)');
+});
+
+test('edge sts go on top of the pattern\'s own cast-on and counts (lace scarf example)', () => {
+  const t = `Cast on 23 stitches.
+Rows 1-2: Knit (garter border).
+Row 3 (RS): K3, *k1, yo, k2, sk2p, k2, yo; rep from * to last 4 sts, k4 (23 sts).
+Row 4: K3, purl to last 3 sts, k3.`;
+  const r = result(t, { edge: { n: 3, type: 'garter' } });
+  assert.equal(r.entries.find(e => e.kind === 'castOn').n, 29);
+  r.entries.filter(e => e.kind === 'row').forEach(e => { assert.deepEqual(e.warnings, [], S.rowLabel(e, r)); assert.equal(e.count, 29); });
+  const rr = rows(t, { edge: { n: 3, type: 'garter' } });
+  assert.equal(rr[0], 'Row 1 (RS): k29 (garter border) (29 sts)');
+  assert.equal(rr[2], 'Row 3 (RS): k6, (k1, yo, k2, sk2p, k2, yo) 2 times, k7 (29 sts)');
 });
 
 test('"Knit 6 rows." becomes 6 rows', () => {
@@ -347,12 +360,15 @@ Simple cables
 Abbreviations :
 – RS : right side
 – C4R.p : cable 4 right purl
+– w&t : wrap and turn
+– sl : slip 1 purlwise with yarn in front
 Cast-on and set-up :
 Cast-on 12 sts.
 Row 1: knit.`;
   const r = result(t);
   assert.deepEqual(r.info.fields.map(f => f.label), ['Yarn', 'Techniques', 'Abbreviations']);
-  assert.deepEqual(r.info.fields[2].items, ['RS : right side', 'C4R.p : cable 4 right purl']);
+  // RS and C4R.p are already in the key below; w&t isn't, and this sl means something more than "slip".
+  assert.deepEqual(r.info.fields[2].items, ['w&t : wrap and turn', 'sl : slip 1 purlwise with yarn in front']);
   assert.ok(r.entries.some(e => e.kind === 'heading' && e.text === 'Cast-on and set-up'));
 });
 
