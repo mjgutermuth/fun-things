@@ -21,19 +21,20 @@
     return lines;
   }
 
-  /** One printed line as text. A wide gap (a key beside the rows, a table) splits it into separate lines. */
+  /**
+   * One printed line as text. A wide gap (a key beside the rows, a table's columns) becomes a tab,
+   * so the pattern reader can tell table cells apart; it decides whether they're one line or several.
+   */
   function lineTexts(line) {
-    const out = [];
     let cur = '', end = null;
     for (const it of line.items.sort((a, b) => a.x - b.x)) {
       const gap = end == null ? 0 : it.x - end;
-      if (end != null && gap > it.h * 2.5) { out.push(cur); cur = ''; }
+      if (end != null && gap > it.h * 2.5) cur = cur.replace(/\s+$/, '') + '\t';
       else if (end != null && !/\s$/.test(cur) && !/^\s/.test(it.str) && gap > it.h * 0.15) cur += ' ';
       cur += it.str;
       end = it.x + it.w;
     }
-    out.push(cur);
-    return out;
+    return [cur];
   }
 
   /**
@@ -50,8 +51,11 @@
     }
     if (!best || best.crossing > pieces.length * 0.1 || best.to - best.from < 6) return null;
     const g = (best.from + best.to) / 2;
-    const sideLines = side => groupLines(pieces.filter(side)).length;
-    if (sideLines(p => p.x + p.w <= g) < 3 || sideLines(p => p.x >= g) < 3) return null;
+    // Both sides need real prose: a size table's number columns leave a gap like a gutter, but
+    // its right side is all numbers and units ("50  58  sts").
+    const proseLines = side => groupLines(pieces.filter(side))
+      .filter(l => (l.items.map(p => p.str).join(' ').match(/[A-Za-z]{2,}/g) || []).length >= 3).length;
+    if (proseLines(p => p.x + p.w <= g) < 3 || proseLines(p => p.x >= g) < 3) return null;
     return g;
   }
 
@@ -70,21 +74,58 @@
     const width = pageWidth || Math.max(0, ...pieces.map(p => p.x + p.w));
     const g = findGutter(pieces, width);
     const lines = groupLines(pieces);
-    if (g == null) return lines.flatMap(lineTexts).map(tidy).filter(Boolean);
+    // A big vertical gap (a new paragraph, a heading, the next block) becomes a blank line,
+    // so the pattern reader won't join across it.
+    const withBreaks = ls => {
+      const out = [];
+      ls.forEach((l, i) => {
+        if (i && ls[i - 1].y - l.y > Math.max(ls[i - 1].h, l.h) * 1.9) out.push('');
+        out.push(...lineTexts(l).map(tidy).filter(Boolean));
+      });
+      return out;
+    };
+    if (g == null) return withBreaks(lines);
 
     const out = [];
     let left = [], right = [];
-    const flush = () => { out.push(...left, ...right); left = []; right = []; };
+    const flush = () => {
+      out.push(...withBreaks(left));
+      if (left.length && right.length) out.push('');   // the right column is a new block
+      out.push(...withBreaks(right));
+      left = []; right = [];
+    };
     for (const line of lines) {
-      if (line.items.some(p => p.x < g - 0.5 && p.x + p.w > g + 0.5)) { flush(); out.push(...lineTexts(line)); continue; }
+      if (line.items.some(p => p.x < g - 0.5 && p.x + p.w > g + 0.5)) { flush(); out.push(...withBreaks([line])); continue; }
       const l = line.items.filter(p => p.x < g), r = line.items.filter(p => p.x >= g);
-      if (l.length) left.push(...lineTexts({ ...line, items: l }));
-      if (r.length) right.push(...lineTexts({ ...line, items: r }));
+      if (l.length) left.push({ ...line, items: l });
+      if (r.length) right.push({ ...line, items: r });
     }
     flush();
-    return out.map(tidy).filter(Boolean);
+    return out.filter((l, i) => l || (i > 0 && out[i - 1]));   // no doubled blank lines
   }
-  const tidy = s => s.replace(/\s+/g, ' ').trim();
+  // A superscript fraction loses its raise in the text: "3¾" comes out as "33/4", "14¼" as "141/4".
+  const FRAC = { '1/2': '½', '1/4': '¼', '3/4': '¾', '1/8': '⅛', '3/8': '⅜', '5/8': '⅝', '7/8': '⅞' };
+  const tidy = s => s.split('\t').map(c => c.replace(/\s+/g, ' ').trim()
+    .replace(/\b(\d+)([1357]\/[248])\b/g, (m, whole, f) => FRAC[f] ? whole + FRAC[f] : m)).filter(Boolean).join('\t');
+
+  /**
+   * All pages as one text. Lines that repeat on most pages (running headers and footers like
+   * "Pattern Name ~ 5") are dropped; numbers are ignored when comparing, so page numbers don't matter.
+   */
+  function pagesToText(pages) {
+    // (Page numbers can come out as digits or as odd control characters, so both are ignored.)
+    const key = l => l.replace(/[\d\u0000-\u001f]+/g, '#').replace(/\s+/g, ' ').trim().toLowerCase();
+    // Only lines at the top or bottom of a page count, and never a row ("Row 3: knit." is not a footer).
+    const edges = lines => { const t = lines.filter(Boolean); return [...t.slice(0, 3), ...t.slice(-3)]; };
+    const seen = new Map();
+    pages.forEach(lines => new Set(edges(lines).map(key)).forEach(k => seen.set(k, (seen.get(k) || 0) + 1)));
+    const repeated = l => {
+      const k = key(l);
+      return k && pages.length >= 3 && (seen.get(k) || 0) >= Math.max(3, pages.length / 2) && k.length <= 100
+        && !/^(?:rows?|rnds?|rounds?)\s*#/.test(k);
+    };
+    return pages.map(lines => lines.filter(l => !repeated(l)).join('\n')).join('\n').trim();
+  }
 
   let libPromise = null;
   function loadLib() {
@@ -122,7 +163,7 @@
     for (let n = 1; n <= doc.numPages; n++) {
       const page = await doc.getPage(n);
       const content = await page.getTextContent();
-      pageTexts.push(itemsToLines(content.items, page.getViewport({ scale: 1 }).width).join('\n'));
+      pageTexts.push(itemsToLines(content.items, page.getViewport({ scale: 1 }).width));
       try {
         const ops = await page.getOperatorList();
         if (ops.fnArray.some(f => IMG.has(f))) imagePages.push(n);
@@ -132,7 +173,7 @@
     const pages = doc.numPages;
     doc.destroy();
 
-    const text = pageTexts.join('\n').trim();
+    const text = pagesToText(pageTexts);
     if (text.replace(/\s/g, '').length < 50) {
       throw new PdfError(imagePages.length
         ? "This PDF looks like a scan (pictures of pages, not text), so there's nothing to read. If you can copy text from it in your PDF viewer, paste that here instead."
@@ -141,7 +182,7 @@
     return { text, pages, imagePages };
   }
 
-  const api = { itemsToLines, extract, PdfError };
+  const api = { itemsToLines, pagesToText, extract, PdfError };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.StitchSortPDF = api;
 })(typeof window !== 'undefined' ? window : globalThis);

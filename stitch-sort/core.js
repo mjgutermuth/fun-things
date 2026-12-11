@@ -177,6 +177,7 @@
       .replace(/\bplace\s+(?:a\s+)?marker\b/g, 'pm').replace(/\bslip\s+(?:the\s+)?marker\b/g, 'sm')
       .replace(/\bremove\s+(?:the\s+)?marker\b/g, 'rm')
       .replace(/\bmake\s+(?:a\s+)?bobble\b/g, 'mb')
+      .replace(/,?\s*(?:while\s+)?slipping\s+(?:all\s+)?(?:the\s+)?markers?(?:\s+as\s+you\s+(?:go|come\s+to\s+them))?/g, ' ')   // markers get slipped anyway
       .replace(/\bslip(?:ped)?\b/g, 'sl')
       .replace(/\bknit\b/g, 'k').replace(/\bpurl\b/g, 'p')
       .replace(/\brepeat\b/g, 'rep').replace(/\bremaining\b/g, 'rem')
@@ -519,6 +520,41 @@
   const SIZE_NUM = '(?:\\d+(?:\\.\\d+)?[¼½¾⅛⅜⅝⅞]?|[¼½¾⅛⅜⅝⅞])';
   const SIZE_SRC = `(${SIZE_NUM})\\s*[(\\[]\\s*((?:${SIZE_NUM}|-|–)(?:\\s*,\\s*(?:${SIZE_NUM}|-|–))+)\\s*[)\\]]`;
 
+  // ── size tables: one column per size, "CO ⇥ 50 ⇥ 50 ⇥ 58 ⇥ 60 ⇥ 60 sts" (tabs from the PDF reader,
+  // or 2+ spaces in pasted text). Values can carry the other unit: "3.75 (9.5)  4.25 (10.8) … in. (cm)".
+  const TABLE_VAL = '(?:\\d+(?:\\.\\d+)?|\\.\\d+)[¼½¾⅛⅜⅝⅞]?(?:\\s*\\((?:\\d+(?:\\.\\d+)?|\\.\\d+)\\))?';
+  /** { label, vals, unit } for a size-table row, or null. Needs 3+ values set apart by tabs or wide spaces. */
+  function tableRow(line) {
+    if (!/\t| {2,}/.test(line)) return null;
+    const flat = line.replace(/\t/g, '  ');
+    const m = flat.match(new RegExp(`^(.*?)(?:^|\\s{2,}|(?<=:)\\s*)((?:${TABLE_VAL})(?:\\s+(?:${TABLE_VAL}))+)(?:\\s+(.*))?$`));
+    if (!m) return null;
+    const vals = m[2].match(new RegExp(TABLE_VAL, 'g'));
+    const unit = (m[3] || '').trim();
+    const label = m[1].trim();
+    if (vals.length < 3 || /\d/.test(unit) || unit.split(/\s+/).length > 3) return null;
+    if (label && !/[A-Za-z]/.test(label)) return null;
+    return { label, vals: vals.map(v => v.replace(/\s+/g, ' ')), unit };
+  }
+
+  function tableSizes(text) {
+    const counts = {};
+    let header = null;
+    for (const line of text.split('\n')) {
+      const r = tableRow(line);
+      if (!r) continue;
+      counts[r.vals.length] = (counts[r.vals.length] || 0) + 1;
+      if (!header && /^sizes?:?$/i.test(r.label)) header = r;
+    }
+    const best = Object.entries(counts).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1])[0];
+    if (!best) return null;
+    const count = +best[0];
+    // "Size  2  4  6  8  10 years" names the columns.
+    const labels = header && header.vals.length === count && distinct(header.vals)
+      ? header.vals.map(v => /^(?:years?|yrs?)$/i.test(header.unit) ? `${v} yrs` : /^(?:months?|mos?)$/i.test(header.unit) ? `${v} mos` : v) : null;
+    return { count, labels };
+  }
+
   function detectSizes(text) {
     const counts = {};
     const re = new RegExp(SIZE_SRC, 'g');
@@ -527,7 +563,9 @@
       const n = m[2].split(',').length + 1;
       counts[n] = (counts[n] || 0) + 1;
     }
-    const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    const table = tableSizes(text);
+    if (table && table.labels) return { count: table.count, labels: table.labels, labelKind: 'name', table: true };
+    const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0] || (table && [table.count, 1]);
     if (!best) return null;
     const count = +best[0];
     const named = sizeNames(text, count);
@@ -606,6 +644,32 @@
   }
 
   function applySize(text, idx, count) {
+    // Size tables first: keep the chosen column. "3.75 (9.5) … in. (cm)" → "3.75 in. (9.5 cm)".
+    const pick = r => {
+      const v = r.vals[Math.min(idx, count - 1)];
+      const two = v.match(/^(\S+)\s*\((\S+)\)$/), units = r.unit.match(/^(\S+)\s*\((\S+)\)$/);
+      return two && units ? `${two[1]} ${units[1]} (${two[2]} ${units[2]})` : `${v}${r.unit ? ' ' + r.unit : ''}`;
+    };
+    const lines = text.split('\n');
+    const rows = lines.map(l => { const r = tableRow(l); return r && r.vals.length === count ? r : null; });
+    const word = l => l && /^[A-Za-z][A-Za-z ]{0,20}$/.test(l.trim()) && l.trim().split(' ').length <= 2;
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      const r = rows[i];
+      if (!r) { out.push(lines[i]); continue; }
+      if (/^sizes?:?$/i.test(r.label)) continue;   // the header row: the size buttons show it
+      // The same measurement in two units, with the label printed between the rows or split across them:
+      // "22 ⇥ 24 … in." / "Chest" / "56 ⇥ 61 … cm"  →  "Chest: 26 in. / 66 cm"
+      if (!r.label && word(lines[i + 1]) && rows[i + 2] && !rows[i + 2].label) {
+        out.push(`${lines[i + 1].trim()}: ${pick(r)} / ${pick(rows[i + 2])}`); i += 2; continue;
+      }
+      // "Yarn ⇥ 410 … yards" / "required ⇥ 370 … meters"  →  "Yarn required: 590 yards / 540 meters"
+      if (r.label && rows[i + 1] && /^[a-z]/.test(rows[i + 1].label) && !/:$/.test(r.label)) {
+        out.push(`${r.label} ${rows[i + 1].label}: ${pick(r)} / ${pick(rows[i + 1])}`); i += 1; continue;
+      }
+      out.push(r.label ? `${r.label.replace(/\s+$/, '')} ${pick(r)}` : pick(r));
+    }
+    text = out.join('\n');
     return text.replace(new RegExp(SIZE_SRC, 'g'), (all, first, rest) => {
       const vals = [first, ...rest.split(/\s*,\s*/)];
       if (vals.length !== count) return all;
@@ -616,12 +680,13 @@
 
   // ── junk: chart numbers, chart keys, page furniture ──
   function junkKind(l, craft) {
-    if (/^[\s\d→←↑↓<>\-–—|.]+$/.test(l)) return 'chart numbers';
+    if (/^[\s\d¼½¾⅛⅜⅝⅞→←↑↓<>\-–—|.]+$/.test(l)) return 'chart numbers';
     if (/^(?:page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\|\s*page\b|©|copyright\b|all\s+rights\s+reserved|www\.|https?:\/\/)/i.test(l)) return 'page clutter';
+    if (/^Sizes?$/.test(l)) return 'page clutter';   // a size table's column header
     // A footer repeated on every page: "PatternName ver_1. © 2013 by Designer. All Rights Reserved. Page 2/5"
     if (l.length <= 200 && (/©|\ball\s+rights\s+reserved\b/i.test(l) || /\bpage\s+\d+\s*(?:\/|of)\s*\d+\s*$/i.test(l))) return 'page clutter';
     // An abbreviation list ("k2tog … knit 2 together"): the key below the rows already covers these.
-    if (/^\S{1,12}\s*(?:…|\.{2,3})\s*\S/.test(l)) return 'abbreviation list';
+    if (/^[A-Za-z0-9(][^\s…]{0,11}?\s*(?:…|\.{2,3})\s*\S/.test(l)) return 'abbreviation list';
     // A schematic's measurement table: mostly numbers and one-letter labels.
     const toks = l.split(' ');
     const isNum = t => /^[\d.,¼½¾⅛⅜⅝⅞"”'’]+(?:cm|mm|in)?$/i.test(t) && /[\d¼½¾⅛⅜⅝⅞]/.test(t);
@@ -631,11 +696,11 @@
     // Schematic labels: "a a 86cm", "8¾ d d 24 e", "36¼ 41 43¼", "XL XXL", "34” b RIGHT SLEEVE"
     // (Not instructions: no stitch-like "p2" / "C4R", no ordinary words like "wide".)
     if (toks.length <= 8 && !/[.:]$/.test(l) && !parseHeader(l) && !/^(?:rows?|rnds?|rounds?)\b/i.test(l) && !/[a-z]\d/i.test(l) && !/\b[a-z]{3,}\b/.test(l)
-      && ((toks.some(isNum) && toks.filter(tableish).length / toks.length >= 0.5) || toks.every(isSize))) return 'measurements';
+      && ((toks.some(isNum) && toks.filter(tableish).length >= 2 && toks.filter(tableish).length / toks.length >= 0.5) || toks.every(isSize))) return 'measurements';
     if (l.length < 40 && /\bon\s+(?:rs|ws|right\s+side|wrong\s+side)\b/i.test(l) && !/:/.test(l)) return 'chart key';
     if (/^(?:no\s+stitch|pattern\s+repeat|repeat|key|legend|chart\s+key|stitch\s+key|rs|ws)$/i.test(l)) return 'chart key';
     // A stitch name sitting alone on a line, outside any row, is a chart key entry.
-    if (l.length <= 20 && !/[.:]$/.test(l) && /^[a-z0-9 ,&\/-]+$/i.test(l) && !/\b[a-z]{3,}(?:ed|ing)\b/i.test(l)) {
+    if (l.length <= 20 && !/[.:]$/.test(l) && /^[a-z0-9 ,&\/-]+$/i.test(l) && !/\b[a-z]{3,}(?:ed|ing)\b/i.test(l) && !parseCastOn(l, craft)) {
       const ops = parseInstruction(l, craft, 'us');
       if (ops.length && ops.length <= 3 && ops.every(o => o.type === 'st')) return 'chart key';
     }
@@ -643,6 +708,7 @@
   }
 
   function isHeadingLine(l) {
+    if (/^\W*(?:or|and)\W*$/i.test(l)) return false;   // "-OR-" between two options
     if (parseHeader(l)) return false;
     const core = l.replace(/\([^)]*\)/g, '').replace(/[:\s]+$/, '').trim();
     const words = core.replace(/\b\d+x\d+\b/gi, '').trim();   // "1x1 RIB" is still all caps
@@ -667,7 +733,8 @@
     ['Abbreviations', /abbreviations?|abbrev\.?|glossary/],
   ];
   const INFO_LABEL_SRC = INFO_FIELDS.map(([, re]) => re.source).join('|');
-  const INFO_START = new RegExp(`^(${INFO_LABEL_SRC})\\s*:\\s*`, 'i');
+  // "YARN: …", or a heading that is just the label ("NEEDLES", "Gauge").
+  const INFO_START = new RegExp(`^(${INFO_LABEL_SRC})\\s*(?::\\s*|$)`, 'i');
   // Several fields can share one line after PDF extraction: "SIZES: … FINISHED MEASUREMENTS: …"
   // Only split before ALL-CAPS labels, so "…in Chart A. Or measurements: …" in running text stays put.
   const INFO_SPLIT = /(?<!FINISHED|SKILL|OTHER|TO)\s+(?=(?:SIZES?|TO FIT|FINISHED (?:MEASUREMENTS?|SIZES?|DIMENSIONS?)|MEASUREMENTS?|DIMENSIONS?|YARNS?|NEEDLES?|HOOKS?|NOTIONS|OTHER MATERIALS|MATERIALS|SUPPLIES|GAUGE|TENSION|SKILL LEVEL|DIFFICULTY|DESIGNER|DESIGNED BY)\s*:)/;
@@ -686,14 +753,23 @@
   function extractInfo(lines, craft) {
     // "Cast-on and set-up :", "Headband :": a label we don't know starts the instructions.
     const LABEL = /^([A-Z][A-Za-z-]*(?:\s+[A-Za-z-]+){0,4})\s*:/;
-    let end = 0, inAbbr = false;
+    let end = 0, inAbbr = false, fieldLines = 1, curField = null;
+    // A section heading ("GET READY", "GET SET") among the info doesn't end it if an info label follows soon.
+    const infoSoon = i => lines.slice(i + 1, i + 4).some(x => INFO_START.test(x));
     while (end < lines.length) {
       const l = lines[end];
-      if (parseHeader(l) || parseCastOn(l, craft) || (isHeadingLine(l) && !INFO_START.test(l)) || /^notes?\s*:/i.test(l)) break;
+      const heading = isHeadingLine(l) && !INFO_START.test(l);
+      if (heading && infoSoon(end)) { end++; continue; }
+      // In an abbreviation list, "Step 1: …" explaining a stitch isn't a row, and "RS : right side" is an entry.
+      if (!inAbbr && (parseHeader(l) || parseCastOn(l, craft))) break;
+      if (heading || /^notes?\s*:/i.test(l)) break;
       const lm = l.match(LABEL);
-      if (INFO_START.test(l)) inAbbr = /^(?:abbrev|glossary)/i.test(l);
-      // In an abbreviation list "RS : right side" is an entry, not a new section.
-      else if (lm && !(inAbbr && !/\s/.test(lm[1]) && lm[1].length <= 8)) break;
+      const im = l.match(INFO_START);
+      if (im) { inAbbr = /^(?:abbrev|glossary)/i.test(l); curField = infoLabel(im[1]); fieldLines = l.slice(im[0].length).trim() ? 1 : 0; }
+      // An unknown "Label :" ends the info, unless it opens the field just started ("YARN" / "Samples were knitted in:").
+      else if (lm && fieldLines > 0 && !(curField && infoLabel(lm[1].split(/\s+/)[0]) === curField)   // "Yarn required:" under YARN
+        && !(inAbbr && ((!/\s/.test(lm[1]) && lm[1].length <= 8) || /^(?:step|option)\b/i.test(lm[1])))) break;
+      else fieldLines++;
       end++;
     }
     const head = lines.slice(0, end).flatMap(l => l.split(INFO_SPLIT));
@@ -709,13 +785,23 @@
         field = info.fields.find(f => f.label === label);
         if (!field) info.fields.push(field = { label, lines: [] });
         if (value) field.lines.push(value);
-      } else if (/^(?:instructions|pattern|directions|method|notes?|description|about)\.?$/i.test(l)) {
-        // a lone "Instructions" or "Notes" between parts of the info
+      } else if (/^(?:instructions|pattern|directions|method|notes?|description|about)\.?$/i.test(l) || (isHeadingLine(l) && !field)) {
+        // a lone "Instructions" or "Notes", or a section heading like "GET READY", between parts of the info
+      } else if (isHeadingLine(l) && field) {
+        field = null;   // "GET SET": what follows isn't part of the field before it
       } else if (field) {
-        field.lines.push(l);   // "Shown here in col. French Grey…" carries on the yarn line
-      } else if (i === 0 && l.length <= 80 && !/[.!?]$/.test(l)) {
-        info.title = l;
-      } else {
+        // "[9.8 cm]" under "3¾ in.": the same measurement in the other unit
+        if (/^\[/.test(l) && field.lines.length) field.lines[field.lines.length - 1] += ' ' + l;
+        else if (/^sizes?\s+\S+$/i.test(l)) { /* "Sizes 2 (4, 6, 8, 10)" with one size picked: the buttons say it */ }
+        else field.lines.push(l);   // "Shown here in col. French Grey…" carries on the yarn line
+      } else if (/^by\s+[A-Z][\w'’.-]*(?:\s+[\w'’.-]+){0,3}$/i.test(l)) {
+        const designer = l.replace(/^by\s+/i, '');
+        if (!info.fields.some(f => f.label === 'Designer')) info.fields.push({ label: 'Designer', lines: [designer.replace(/\b[a-z]/g, c => c.toUpperCase())] });
+      } else if (!info.title && l.length <= 80 && !/[.!?]$/.test(l) && !(l.split(' ').length === 1 && /^[a-z]/.test(l))) {
+        info.title = l;   // (a lone lowercase word first is usually the designer's logo)
+      } else if (info.title && info.title.includes(l)) {
+        // the title again, broken over lines on a later page
+      } else if (info.title || i > 0) {
         info.about.push(l);
       }
     });
@@ -723,7 +809,9 @@
     info.fields.forEach(f => {
       f.value = f.lines.join(' ').replace(/\s+/g, ' ').trim();
       // Each printed line is its own item, then split further where it makes sense.
-      f.items = (f.label === 'Sizes' && sizeTable(f.value)) ? infoItems(f.label, f.value) : f.lines.flatMap(l => infoItems(f.label, l));
+      // (A list already printed one item per line isn't split again at commas: "2 yards of smooth, non-felting yarn".)
+      f.items = (f.label === 'Sizes' && sizeTable(f.value)) ? infoItems(f.label, f.value)
+        : f.lines.flatMap(l => infoItems(f.lines.length > 1 && /^(?:Notions|Materials)$/.test(f.label) ? 'Notions (lines)' : f.label, l));
       // What the sizes measure ("Bust"), shown next to the label rather than as an item.
       const t = f.label === 'Sizes' && sizeTable(f.value);
       f.of = t && t.what ? t.what.toLowerCase() : null;
@@ -807,12 +895,38 @@
     return items.map(x => x.replace(/^[,;:–—-]\s*/, '').trim()).filter(Boolean);
   }
 
+  /**
+   * Headings in display fonts: "<> Get Ready <>" → "GET READY"; small caps that come out of the PDF
+   * with scrambled case ("needleS", "neCK baCK RiSe") → "NEEDLES", "NECK BACK RISE".
+   */
+  function tidyHeading(l) {
+    const deco = l.match(/^(?:<>|<|~+|\*{2,}|={2,}|-{2,})\s*([^<>~*=]{1,40}?)\s*(?:<>|>|~+|\*{2,}|={2,}|-{2,})$/);
+    if (deco) return deco[1].toUpperCase();
+    const words = l.split(' ');
+    if (l.length <= 50 && words.length <= 7 && !/[.!?,;()]/.test(l) && words.some(w => /[a-z][A-Z]/.test(w) && !/^(?:Mc|Mac|O')/.test(w))
+      && !parseHeader(l)) return l.toUpperCase();
+    return l;
+  }
+
   /** Clean pasted text into logical lines: re-join PDF line wraps, drop chart/page junk. */
   function prepareLines(text, craft) {
-    const src = text.replace(/\r/g, '').split('\n').filter(l => l.replace(/^[\s●•▪◦■□►➢✓✔–—-]+/, '').trim());
-    // A line that starts with a bullet ("•", or a dash and a space) is its own list item.
-    const bullet = src.map(l => /^\s*(?:[●•▪◦■□►➢✓✔]|[–—-]\s)/.test(l));
-    const raw = src.map(l => l.replace(/^[\s●•▪◦■□►➢✓✔]+/, '').replace(/^[–—-]\s+/, '').replace(/\s+/g, ' ').trim());
+    // Wide gaps from the PDF reader arrive as tabs. Two cells, a short one then words, are a glossary
+    // entry ("k2tog ⇥ knit two together"); otherwise each cell is its own line.
+    const src = [], cell = [];
+    for (const l of text.replace(/\r/g, '').split('\n')) {
+      if (!l.includes('\t')) { src.push(l); cell.push(false); continue; }
+      const cells = l.split('\t').map(c => c.trim()).filter(Boolean);
+      if (cells.length === 2 && cells[0].length <= 12 && cells[0].split(' ').length <= 2 && /[a-z]{3,}/.test(cells[1]) && !parseHeader(cells[1])) {
+        src.push(`${cells[0]} – ${cells[1]}`); cell.push(true);
+      } else cells.forEach(c => { src.push(c); cell.push(false); });
+    }
+    const keep = src.map(l => !!l.replace(/^[\s●•▪◦■□►➢✓✔»–—-]+/, '').trim());
+    // A blank line before a line means a new paragraph: never join across it.
+    const para = src.map((l, i) => i > 0 && !keep[i - 1]).filter((p, i) => keep[i]);
+    const lines0 = src.filter((l, i) => keep[i]), cell0 = cell.filter((c, i) => keep[i]);
+    // A line that starts with a bullet ("•", "»", or a dash and a space) is its own list item, and so is a glossary entry.
+    const bullet = lines0.map((l, i) => cell0[i] || /^\s*(?:[●•▪◦■□►➢✓✔»]|[–—-]\s)/.test(l));
+    const raw = lines0.map(l => tidyHeading(l.replace(/^[\s●•▪◦■□►➢✓✔»]+/, '').replace(/^[–—-]\s+/, '').replace(/\s+/g, ' ').trim()));
     // A chart key printed beside the written rows ends up glued to their front:
     // "k on RS, p on WS ROW 1: K3, …" → "ROW 1: K3, …"
     const keyPrefixes = [];
@@ -838,8 +952,9 @@
       if (junk[i] || !capLabel(raw[i])) continue;
       let j = i;
       while (j + 1 < raw.length && !junk[j + 1] && capLabel(raw[j + 1])) j++;
-      const before = kinds[i - 1] === 'measurements' || (junk[i - 1] && kinds.slice(Math.max(0, i - 3), i).includes('measurements'));
-      const after = kinds[j + 1] === 'measurements';
+      const table = k => k === 'measurements' || k === 'chart numbers';
+      const before = table(kinds[i - 1]) || (junk[i - 1] && kinds.slice(Math.max(0, i - 3), i).some(table));
+      const after = table(kinds[j + 1]);
       if ((before && after) || ((before || after) && j > i)) for (let k = i; k <= j; k++) junk[k] = true;
       i = j;
     }
@@ -851,15 +966,17 @@
       while (i + 1 < raw.length && !terminal(l) && !isHeadingLine(l)) {
         // Diagram labels can land mid-sentence ("fold your / PM / 3 needle BO / work with RS…"):
         // skip over them when the sentence clearly carries on after.
+        let overJunk = false;
         if (junk[i + 1]) {
           let j = i + 1;
           while (j < raw.length && junk[j]) j++;
           if (j >= raw.length || !/^[a-z(]/.test(raw[j])) break;
           for (let k = i + 1; k < j; k++) skipped.push(raw[k]);
           i = j - 1;
+          overJunk = true;   // the gap around a diagram label isn't a paragraph break
         }
         const next = raw[i + 1];
-        if (bullet[i + 1]) break;
+        if (bullet[i + 1] || cell0[i] || (para[i + 1] && !overJunk)) break;
         if (parseHeader(next) || (isHeadingLine(next) && !/^[A-Z]+\.?$/.test(next))) break;
         if (INFO_START.test(next) || /^(?:Cast on|CO)\s+\d/.test(next)) break;
         if (/^[A-Z][A-Za-z-]*(?:\s+[A-Za-z-]+){0,4}\s*:$/.test(next)) break;          // "Headband :" on its own
@@ -1766,10 +1883,28 @@
     return lines.join('\n');
   }
 
+  /**
+   * Counts the pattern names in a table ("R shoulder  12 sts", "Neck back: 32 sts"), used in rows as
+   * "p (R shoulder sts)" or "k across neck back sts" → "p12", "k32".
+   */
+  function applyNamedCounts(text) {
+    const names = new Map();
+    for (const l of text.split('\n')) {
+      const m = l.trim().match(/^([A-Za-z][A-Za-z ]{1,30}?):?\s+(\d+)\s+sts\.?$/);
+      // The first time a name is given is the one the rows right after it mean ("Neck back 32", later "Neck back: 42").
+      if (m && !/^(?:co|cast on|st count|total|now|you)/i.test(m[1]) && !names.has(m[1].toLowerCase())) names.set(m[1].toLowerCase(), +m[2]);
+    }
+    if (!names.size) return text;
+    const alt = [...names.keys()].sort((a, b) => b.length - a.length).map(n => n.replace(/\s+/g, '\\s+')).join('|');
+    return text.replace(new RegExp(`\\b([kp])\\s*(?:\\(\\s*|across\\s+(?:the\\s+)?)(${alt})\\s+sts\\s*\\)?`, 'gi'),
+      (m, st, name) => `${st}${names.get(name.toLowerCase().replace(/\s+/g, ' '))}`);
+  }
+
   function sortPattern(text, opts = {}) {
     const sizes = detectSizes(text);
     const sizeIdx = sizes ? Math.min(Math.max(0, opts.size || 0), sizes.count - 1) : 0;
     if (sizes) text = applySize(text, sizeIdx, sizes.count);
+    text = applyNamedCounts(text);
     const editorCharts = (opts.charts || []).filter(c => c && c.name && c.rows && c.rows.length);
     if (editorCharts.length) text += '\n' + editorCharts.map(chartToText).join('\n');
     const craft = !opts.craft || opts.craft === 'auto' ? detectCraft(text) : opts.craft;

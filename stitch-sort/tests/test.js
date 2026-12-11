@@ -356,6 +356,55 @@ Row 1: knit.`;
   assert.ok(r.entries.some(e => e.kind === 'heading' && e.text === 'Cast-on and set-up'));
 });
 
+test('size tables: one column per size, tabs or wide spaces between them', () => {
+  const t = `Size\t2\t4\t6 years
+CO\t40\t44\t48 sts
+Setup row: k (Left part sts), pm, k (Right part sts).
+Left part   20   22   24 sts
+Right part   20   22   24 sts
+Body length:\t12.5 (32)\t13.5 (34.3)\t15 (38) in. (cm)
+...then K\t5\t6\t7\trnds...`;
+  const r = result(t, { size: 1 });
+  assert.deepEqual(r.sizes.labels, ['2 yrs', '4 yrs', '6 yrs']);
+  assert.equal(r.entries.find(e => e.kind === 'castOn').n, 44);
+  assert.equal(rows(t, { size: 1 })[0], 'Set-up row (RS): k22, pm, k22 (44 sts)');
+  const notes = r.entries.filter(e => e.kind === 'note').map(e => e.text);
+  assert.ok(notes.includes('Body length: 13.5 in. (34.3 cm)'));
+  assert.ok(notes.includes('...then K 6 rnds...'));
+});
+
+test('size tables: a measurement in two units, labelled between the rows', () => {
+  const t = `SIZES
+Size\t2\t4\t6 years
+22\t24\t26 in.
+Chest
+56\t61\t66 cm
+Cast on 40 (44, 48) sts.
+Row 1: knit.`;
+  assert.deepEqual(result(t, { size: 2 }).info.fields[0].items, ['Chest: 26 in. / 66 cm']);
+});
+
+test('headings: decorative and scrambled-case headings, blank lines are paragraph breaks', () => {
+  const t = `<> Go! <>
+neCK baCK RiSe
+Cast on 10 sts.
+Row 1: knit.
+A long line of notes that goes on and on without a full stop at its end
+
+and a new paragraph after a blank line.`;
+  const r = result(t);
+  const heads = r.entries.filter(e => e.kind === 'heading').map(e => e.text);
+  assert.deepEqual(heads, ['GO!', 'NECK BACK RISE']);
+  assert.equal(r.entries.filter(e => e.kind === 'note').length, 2);
+});
+
+test('pdf: a line repeated on most pages (running footer) is dropped', () => {
+  const pages = [1, 2, 3, 4].map(n => [`Row ${n}: knit.`, 'Purl 1 row.', 'Knit 2 rows.', 'Work even.', `©2015 Someone\tMy Pattern ~ ${n}`]);
+  const text = PDF.pagesToText(pages);
+  assert.ok(!/My Pattern/.test(text));
+  assert.equal(text.split('\n').filter(l => /^Row \d/.test(l)).length, 4, 'rows are never dropped');
+});
+
 test('junk lines (chart numbers, key, page footer) are skipped and reported', () => {
   const r = result(MESSY);
   assert.equal(r.skipped.length, 9);
@@ -425,10 +474,25 @@ test('template + chart: rows written out with the chart repeated between the edg
 // Optional: pdf.js text items from real PDFs (tests/private/*.pdf.json), run through the PDF line builder.
 (function () {
   const readText = isNode ? f => require('fs').readFileSync(require('path').join(__dirname, f), 'utf8') : f => read('tests/' + f);
-  const pdfText = f => JSON.parse(readText(f)).map(p => PDF.itemsToLines(p.items, p.width).join('\n')).join('\n');
+  const pdfText = f => PDF.pagesToText(JSON.parse(readText(f)).map(p => PDF.itemsToLines(p.items, p.width)));
   let ocean = null, hito = null;
   try { ocean = pdfText('private/oceanborn.pdf.json'); } catch (e) { /* optional */ }
   try { hito = pdfText('private/hitofude.pdf.json'); } catch (e) { /* optional */ }
+  let raglan = null;
+  try { raglan = pdfText('private/raglan.pdf.json'); } catch (e) { /* optional */ }
+  if (raglan) test('[private] raglan PDF: size tables read per size, no warnings, info box filled', () => {
+    for (let i = 0; i < 5; i++) {
+      const r = result(raglan, { size: i });
+      assert.deepEqual(r.sizes.labels, ['2 yrs', '4 yrs', '6 yrs', '8 yrs', '10 yrs']);
+      r.entries.filter(e => e.kind === 'row').forEach(e => assert.deepEqual(e.warnings, [], `size ${i + 1}, ${S.rowLabel(e, r)}`));
+      assert.equal(r.entries.find(e => e.kind === 'castOn').n, [50, 50, 58, 60, 60][i]);
+    }
+    const r = result(raglan, { size: 2 });
+    assert.equal(r.info.title, 'Kids’ (basic, seamless, top-down) Raglan Sweater');
+    assert.deepEqual(r.info.fields.map(f => f.label), ['Designer', 'Sizes', 'Yarn', 'Finished measurements', 'Needles', 'Notions', 'Gauge', 'Abbreviations']);
+    assert.ok(r.entries.some(e => e.kind === 'note' && e.text === 'CO before marker: 9 sts'));
+    assert.ok(!r.entries.some(e => /Raglan Sweater ~|©/.test(e.text || '')), 'running footer dropped');
+  });
   if (ocean) test('[private] oceanborn PDF: two columns read in order, every row 35 sts, no warnings', () => {
     const r = result(ocean);
     const rr = r.entries.filter(e => e.kind === 'row');
@@ -503,7 +567,7 @@ const it = (str, x, y, w, h = 10) => ({ str, transform: [h, 0, 0, h, x, y], widt
 
 test('pdf: pieces on one baseline join into a line, top to bottom', () => {
   const lines = PDF.itemsToLines([
-    it('Row 2:', 0, 680, 30), it('purl.', 34, 680, 22),
+    it('Row 2:', 0, 685, 30), it('purl.', 34, 685, 22),
     it('Row 1 (RS):', 0, 700, 50), it('k2,', 54, 700.5, 15), it('p2.', 72, 699.6, 15),
   ]);
   assert.deepEqual(lines, ['Row 1 (RS): k2, p2.', 'Row 2: purl.']);
@@ -517,22 +581,23 @@ test('pdf: blank items are dropped', () => {
   assert.deepEqual(PDF.itemsToLines([it(' ', 0, 100, 3), it('Cast on 24 sts.', 0, 80, 70)]), ['Cast on 24 sts.']);
 });
 
-test('pdf: a wide gap on one baseline splits into separate lines (side-by-side columns)', () => {
+test('pdf: a wide gap on one baseline becomes a tab; the pattern reader splits it', () => {
   assert.deepEqual(PDF.itemsToLines([it('k on RS, p on WS', 0, 100, 80), it('ROW 1: K3, k2tog.', 200, 100, 90)]),
-    ['k on RS, p on WS', 'ROW 1: K3, k2tog.']);
+    ['k on RS, p on WS\tROW 1: K3, k2tog.']);
+  assert.equal(rows('k on RS, p on WS\tROW 1: K3, k2tog, k2.')[0], 'Row 1 (RS): k3, k2tog, k2 (6 sts)');
 });
 
 test('pdf: a two-column page reads the left column, then the right', () => {
   const items = [];
   for (let i = 0; i < 6; i++) {
-    items.push(it(`left line ${i + 1}`, 57, 700 - i * 14, 200));
-    items.push(it(`right line ${i + 1}`, 305, 700 - i * 14, 200));
+    items.push(it(`left column line ${i + 1}`, 57, 700 - i * 14, 200));
+    items.push(it(`right column line ${i + 1}`, 305, 700 - i * 14, 200));
   }
   items.push(it('A full-width title that crosses the middle of the page', 57, 740, 480));
-  const lines = PDF.itemsToLines(items, 595);
+  const lines = PDF.itemsToLines(items, 595).filter(Boolean);
   assert.equal(lines[0], 'A full-width title that crosses the middle of the page');
-  assert.deepEqual(lines.slice(1, 4), ['left line 1', 'left line 2', 'left line 3']);
-  assert.equal(lines[7], 'right line 1');
+  assert.deepEqual(lines.slice(1, 4), ['left column line 1', 'left column line 2', 'left column line 3']);
+  assert.equal(lines[7], 'right column line 1');
 });
 
 test('pdf: a single-column page is not split', () => {
