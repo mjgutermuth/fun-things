@@ -544,15 +544,28 @@
     // A measurement line: the first "a (b, c)" group with the right number of sizes.
     const SIZE_WORD = /\b(?:sizes?|to\s+fit|fits|bust|chest|hips?|waist|head|circumference|finished|measurements?|ages?)\b/i;
     const UNIT = '(?:in(?:ches)?|cm|mm|mos?|months?|yrs?|years?|["”])';
-    const GROUP = new RegExp(`([^\\s(),:;\\[\\]]+(?:\\s+${UNIT}(?![a-z]))?)\\s*[(\\[]([^()\\[\\]]+)[)\\]]\\s*(${UNIT}(?![a-z]))?`, 'gi');
+    // The first size can carry a short name in front: "Bust XS 73-84 (S 85-96, M 97-108)".
+    const GROUP = new RegExp(`((?:[A-Za-z0-9]{1,4}\\s+)?[^\\s(),:;\\[\\]]+(?:\\s+${UNIT}(?![a-z]))?)\\s*[(\\[]([^()\\[\\]]+)[)\\]]\\s*(${UNIT}(?![a-z]))?`, 'gi');
+    // "XS 73-84", "S 85-96": a size name followed by its measurement.
+    const NAMED = /^([A-Za-z0-9]{1,4})\s+([\d.¼½¾⅓⅔⅛⅜⅝⅞]+(?:\s*[-–~]\s*[\d.¼½¾⅓⅔⅛⅜⅝⅞]+)?)$/;
+    const tidy = parts => {
+      const named = parts.map(p => p.match(NAMED));
+      if (named.every(Boolean) && distinct(named.map(m => m[1]))) return { parts: named.map(m => m[1]), names: true };
+      // Only the first has a word in front ("fit 32 (36, 40)"): that word isn't part of the size.
+      if (named[0] && !named.slice(1).some(Boolean)) parts = [named[0][2], ...parts.slice(1)];
+      return { parts, names: false };
+    };
     const lineRank = l => /\bsizes?\b|\bto\s+fit\b|\bfits\b|\bages?\b/i.test(l) ? 0 : 1;
     const candidates = head.filter(l => SIZE_WORD.test(l)).sort((a, b) => lineRank(a) - lineRank(b));
     for (const l of candidates) {
       GROUP.lastIndex = 0;
       let m;
       while ((m = GROUP.exec(l))) {
-        const parts = [m[1], ...m[2].split(/\s*,\s*/)].map(s => s.trim());
-        if (parts.length !== count || !parts.every(p => p && p.length <= 16) || !distinct(parts)) continue;
+        const raw = [m[1], ...m[2].split(/\s*,\s*/)].map(s => s.trim());
+        if (raw.length !== count || !raw.every(p => p && p.length <= 16)) continue;
+        const { parts, names } = tidy(raw);
+        if (!distinct(parts)) continue;
+        if (names) return parts;
         const unit = m[3] ? m[3].trim() : '';
         const tight = /^["”]$/.test(unit);
         return parts.map(p => unit && /^[\d.]+$/.test(p) ? (tight ? p + unit : `${p} ${unit}`) : p);
@@ -592,6 +605,13 @@
   function junkKind(l, craft) {
     if (/^[\s\d→←↑↓<>\-–—|.]+$/.test(l)) return 'chart numbers';
     if (/^(?:page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\|\s*page\b|©|copyright\b|all\s+rights\s+reserved|www\.|https?:\/\/)/i.test(l)) return 'page clutter';
+    // A footer repeated on every page: "PatternName ver_1. © 2013 by Designer. All Rights Reserved. Page 2/5"
+    if (l.length <= 200 && (/©|\ball\s+rights\s+reserved\b/i.test(l) || /\bpage\s+\d+\s*(?:\/|of)\s*\d+\s*$/i.test(l))) return 'page clutter';
+    // An abbreviation list ("k2tog … knit 2 together"): the key below the rows already covers these.
+    if (/^\S{1,12}\s*(?:…|\.{2,3})\s*\S/.test(l)) return 'abbreviation list';
+    // A schematic's measurement table: mostly numbers and one-letter labels.
+    const toks = l.split(' ');
+    if (toks.length >= 8 && toks.filter(t => /^[\d.,¼½¾"”'’]+(?:cm|mm|in)?$|^[a-z]$|^X*[SML]$|^XX*L$/i.test(t)).length / toks.length >= 0.6) return 'measurements';
     if (l.length < 40 && /\bon\s+(?:rs|ws|right\s+side|wrong\s+side)\b/i.test(l) && !/:/.test(l)) return 'chart key';
     if (/^(?:no\s+stitch|pattern\s+repeat|repeat|key|legend|chart\s+key|stitch\s+key|rs|ws)$/i.test(l)) return 'chart key';
     // A stitch name sitting alone on a line, outside any row, is a chart key entry.
@@ -614,6 +634,14 @@
   function prepareLines(text, craft) {
     const raw = text.replace(/\r/g, '').split('\n')
       .map(l => l.replace(/^[\s●•▪◦■□►➢✓✔]+/, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+    // A chart key printed beside the written rows ends up glued to their front:
+    // "k on RS, p on WS ROW 1: K3, …" → "ROW 1: K3, …"
+    const keyPrefixes = [];
+    raw.forEach((l, i) => {
+      if (parseHeader(l)) return;
+      const m = l.match(/^(.{1,30}?)\s+((?:rows?|rnds?|rounds?)\s*\d.*)$/i);
+      if (m && parseHeader(m[2]) && junkKind(m[1], craft) === 'chart key') { keyPrefixes.push(m[1]); raw[i] = m[2]; }
+    });
     // Diagram labels ("Fold", "3 needle BO") are short lines that sit among other junk.
     const junk = raw.map(l => !!junkKind(l, craft));
     const labelish = l => l.length <= 20 && !/[.:;,]$/.test(l) && l.split(' ').length <= 3 && !parseHeader(l) && !isHeadingLine(l + ' X');
@@ -624,7 +652,7 @@
       });
     }
     const terminal = l => /[.!?:]["”')\]]?$/.test(l);
-    const lines = [], skipped = [];
+    const lines = [], skipped = [...keyPrefixes];
     for (let i = 0; i < raw.length; i++) {
       let l = raw[i];
       if (junk[i]) { skipped.push(l); continue; }

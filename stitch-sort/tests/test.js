@@ -249,6 +249,35 @@ Finished size: 10 (11, 12) in wide.`;
   assert.equal(result(t).sizes.labelKind, 'stitches');
 });
 
+test('sizes: a name before each measurement wins ("XS 73-84 (S 85-96, …)")', () => {
+  const t = `SIZES: Bust XS 73-84 (S 85-96, M 97-108) cm / XS 28¾-32¾ (S 32-37, M 37½-41¼)”
+Cast on 40 (44, 48) sts.
+Row 1: knit.`;
+  assert.deepEqual(result(t).sizes.labels, ['XS', 'S', 'M']);
+});
+
+test('pdf leftovers: footers, abbreviation lists and schematic tables are skipped', () => {
+  const t = `Cast on 12 sts.
+Row 1: knit.
+MyPattern ver_1.© October_ 2013 by Someone. All Rights Reserved. Page 2/5
+FINISHING Weave in ends.
+CO … cast on st(s) … stitch(es) kfb … knit front and back
+Schematic XS S M L XL XXL a a 86cm 92 104 110 122 128 34” 36¼ 41`;
+  const r = result(t);
+  assert.equal(r.skipped.length, 3);
+  assert.ok(r.entries.some(e => e.kind === 'note' && e.text === 'FINISHING Weave in ends.'));
+});
+
+test('a chart key glued to the front of chart rows is peeled off', () => {
+  const t = `CHART A
+k on RS, p on WS ROW 1: K3, k2tog, yo, p2, yo, ssk, k3.
+p on RS, k on WS ROW 2 and all even numbered rows: P5, k2, p5.
+yo ROW 3: K2, k2tog, yo, k1, p2, k1, yo, ssk, k2.`;
+  const out = rows(t);
+  assert.equal(out[0], 'Row 1 (RS): k3, k2tog, yo, p2, yo, ssk, k3 (12 sts)');
+  assert.equal(out[2], 'Row 3 (RS): k2, k2tog, yo, k1, p2, k1, yo, ssk, k2 (12 sts)');
+});
+
 test('junk lines (chart numbers, key, page footer) are skipped and reported', () => {
   const r = result(MESSY);
   assert.equal(r.skipped.length, 9);
@@ -385,6 +414,11 @@ test('pdf: touching pieces (font changes mid-word) are not split', () => {
 
 test('pdf: blank items are dropped', () => {
   assert.deepEqual(PDF.itemsToLines([it(' ', 0, 100, 3), it('Cast on 24 sts.', 0, 80, 70)]), ['Cast on 24 sts.']);
+});
+
+test('pdf: a wide gap on one baseline splits into separate lines (side-by-side columns)', () => {
+  assert.deepEqual(PDF.itemsToLines([it('k on RS, p on WS', 0, 100, 80), it('ROW 1: K3, k2tog.', 200, 100, 90)]),
+    ['k on RS, p on WS', 'ROW 1: K3, k2tog.']);
 });
 
 log('crochet');

@@ -31,17 +31,22 @@
       else lines.push({ y: p.y, h: p.h, items: [p] });
     }
 
-    return lines.map(line => {
+    // A wide gap on one baseline means separate columns (a chart key beside the rows, a table):
+    // those become separate lines rather than one run-on line.
+    const out = [];
+    for (const line of lines) {
       const its = line.items.sort((a, b) => a.x - b.x);
-      let out = '';
-      let end = null;
+      let cur = '', end = null;
       for (const it of its) {
-        if (end != null && !/\s$/.test(out) && !/^\s/.test(it.str) && it.x - end > it.h * 0.15) out += ' ';
-        out += it.str;
+        const gap = end == null ? 0 : it.x - end;
+        if (end != null && gap > it.h * 2.5) { out.push(cur); cur = ''; }
+        else if (end != null && !/\s$/.test(cur) && !/^\s/.test(it.str) && gap > it.h * 0.15) cur += ' ';
+        cur += it.str;
         end = it.x + it.w;
       }
-      return out.replace(/\s+/g, ' ').trim();
-    }).filter(Boolean);
+      out.push(cur);
+    }
+    return out.map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
   }
 
   let libPromise = null;
