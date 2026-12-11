@@ -1,0 +1,477 @@
+// Run with Node:            node stitch-sort/tests/test.js
+// or with macOS's built-in:  stitch-sort/tests/run.sh
+const isNode = typeof require !== 'undefined';
+const S = isNode ? require('../core.js') : globalThis.StitchSort;
+const log = isNode ? console.log : print;
+const assert = {
+  equal(a, b, msg) { if (a !== b) throw new Error((msg ? msg + ': ' : '') + `\n      got:  ${JSON.stringify(a)}\n      want: ${JSON.stringify(b)}`); },
+  deepEqual(a, b, msg) { assert.equal(JSON.stringify(a), JSON.stringify(b), msg); },
+  ok(v, msg) { if (!v) throw new Error(msg || 'expected truthy'); },
+  match(s, re) { if (!re.test(s)) throw new Error(`${JSON.stringify(s)} doesn't match ${re}`); },
+};
+
+let pass = 0, fail = 0;
+function test(name, fn) {
+  try { fn(); pass++; log('  ✓ ' + name); }
+  catch (e) { fail++; log('  ✗ ' + name + '\n    ' + e.message.split('\n').join('\n    ')); }
+}
+
+/** Rows as plain strings: "Row 1 (RS): ... (15 sts)". */
+function rows(text, opts = {}, render = {}) {
+  const r = S.sortPattern(text, opts);
+  return S.toText(r, render).split('\n').filter(l => /^(Row|Rnd|Next|Set-up|Chart)/.test(l));
+}
+function row(text, n, opts, render) { return rows(text, opts, render)[n - 1]; }
+function result(text, opts) { return S.sortPattern(text, opts); }
+
+log('knitting');
+
+const MELI = `Row 1 (RS): k2, k2tog, yo, p1, yo, ssk, k2
+Row 2: work as established`;
+
+test('your example, stockinette edges', () => {
+  const r = rows(MELI, { edge: { n: 3, type: 'stockinette' } });
+  assert.equal(r[0], 'Row 1 (RS): k5, k2tog, yo, p1, yo, ssk, k5 (15 sts)');
+  assert.equal(r[1], 'Row 2 (WS): p7, k1, p7 (15 sts)');
+});
+
+test('your example, edges kept separate', () => {
+  const r = rows(MELI, { edge: { n: 3, type: 'stockinette' } }, { keepEdges: true });
+  assert.equal(r[0], 'Row 1 (RS): k3, k2, k2tog, yo, p1, yo, ssk, k2, k3 (15 sts)');
+  assert.equal(r[1], 'Row 2 (WS): p3, p4, k1, p4, p3 (15 sts)');
+});
+
+test('your example, garter edges', () => {
+  assert.equal(row(MELI, 2, { edge: { n: 3, type: 'garter' } }), 'Row 2 (WS): k3, p4, k1, p4, k3 (15 sts)');
+});
+
+test('star repeat to last st', () => {
+  const t = `CO 10 sts.\nRow 1 (RS): k1, *k2tog, yo; rep from * to last st, k1.`;
+  assert.equal(row(t, 1), 'Row 1 (RS): k1, k2tog, yo, k2tog, yo, k2tog, yo, k2tog, yo, k1 (10 sts)');
+  assert.equal(row(t, 1, {}, { repeats: 'group' }), 'Row 1 (RS): k1, (k2tog, yo) 4 times, k1 (10 sts)');
+});
+
+test('ribbing in the round + knit the knits', () => {
+  const t = `Cast on 8 stitches and join to work in the round.\nRnd 1: *k1, p1; rep from * around.\nRnd 2: knit the knits and purl the purls.`;
+  const r = rows(t);
+  assert.equal(r[0], 'Rnd 1: k1, p1, k1, p1, k1, p1, k1, p1 (8 sts)');
+  assert.equal(r[1], 'Rnd 2: k1, p1, k1, p1, k1, p1, k1, p1 (8 sts)');
+});
+
+test('twisted rib established flips tbl on WS', () => {
+  const t = `CO 6.\nRow 1 (RS): *k1 tbl, p1; rep from * to end.\nRow 2: work in pattern as established.`;
+  assert.equal(row(t, 2), 'Row 2 (WS): k1, p1 tbl, k1, p1 tbl, k1, p1 tbl (6 sts)');
+});
+
+test('all WS rows default + repeat rows N more times', () => {
+  const t = `CO 12.\nRow 1 (RS): knit.\nRow 2 and all WS rows: purl.\nRow 3: k2, p8, k2.\nRepeat rows 1-4 2 more times.`;
+  const r = rows(t);
+  assert.equal(r.length, 12);
+  assert.equal(r[1], 'Row 2 (WS): p12 (12 sts)');
+  assert.equal(r[3], 'Row 4 (WS): p12 (12 sts)');
+  assert.equal(r[6], 'Row 3 (RS): k2, p8, k2 (12 sts)   [repeat 2 of 3]');
+});
+
+test('decreases track count, expected count checked', () => {
+  const t = `CO 20.\nRow 1: k1, ssk, k to last 3 sts, k2tog, k1 (18 sts).\nRow 2: purl.\nRow 3: k1, ssk, k to last 3 sts, k2tog, k1 - 15 sts`;
+  const r = result(t);
+  const rowsOut = r.entries.filter(e => e.kind === 'row');
+  assert.equal(rowsOut[0].count, 18);
+  assert.equal(rowsOut[2].count, 16);
+  assert.match(rowsOut[2].warnings.join(' '), /pattern says 15/);
+});
+
+test('parenthesis repeat N times + words mode', () => {
+  const t = `CO 8.\nRow 1: (k1, p1) 4 times.`;
+  assert.equal(row(t, 1, {}, { style: 'words', repeats: 'group' }), 'Row 1 (RS): (knit 1, purl 1) 4 times (8 sts)');
+});
+
+test('rows range copy: "Rows 3-6: rep rows 1-2"', () => {
+  const t = `CO 4.\nRow 1: k4.\nRow 2: p4.\nRows 3-6: rep rows 1-2.`;
+  const r = rows(t);
+  assert.equal(r.length, 6);
+  assert.equal(r[4], 'Row 5 (RS): k4 (4 sts)');
+  assert.equal(r[5], 'Row 6 (WS): p4 (4 sts)');
+});
+
+test('repeat until measurement keeps a note, no expansion', () => {
+  const r = result(`CO 4.\nRow 1: k4.\nRow 2: p4.\nRep rows 1-2 until piece measures 10 in.`);
+  const until = r.entries.find(e => e.kind === 'until');
+  assert.ok(until);
+  assert.match(until.text, /until piece measures 10 in/);
+});
+
+test('bind off then knit to end', () => {
+  const t = `CO 20.\nRow 1: BO 3 sts, k to end.`;
+  // The st left on the right needle after binding off isn't knitted again.
+  assert.equal(row(t, 1), 'Row 1 (RS): BO 3 (1 st stays on right needle), k16 (17 sts)');
+  // …but by convention it counts as the first st of a "k2" right after.
+  assert.equal(row(`CO 20.\nRow 1: BO 3, k2, p to end.`, 1), 'Row 1 (RS): BO 3 (1 st stays on right needle), k2 (counting the st already on the right needle), p15 (17 sts)');
+});
+
+test('unknown abbreviation is flagged, not dropped', () => {
+  const r = result(`CO 10.\nRow 1: k2, w&t, k3.`);
+  const e = r.entries.find(x => x.kind === 'row');
+  assert.ok(e.warnings.some(w => /recognize/.test(w)));
+});
+
+test('needs cast-on: asks rather than guessing', () => {
+  const r = result(`Row 1: k to end.`);
+  const e = r.entries.find(x => x.kind === 'row');
+  assert.ok(e.warnings.some(w => /cast-on/.test(w)));
+});
+
+test('cable and m1 / kfb', () => {
+  const t = `CO 10.\nRow 1: p2, c4f, p2, m1l, kfb, k1.`;
+  const e = result(t).entries.find(x => x.kind === 'row');
+  assert.equal(e.count, 12);
+});
+
+test('sl1 k1 psso and s2kp', () => {
+  const t = `CO 10.\nRow 1: sl 1, k1, psso, k5, sl2tog kwise, k1, p2sso.`;
+  const e = result(t).entries.find(x => x.kind === 'row');
+  assert.equal(e.count, 7);
+});
+
+test('key only lists what is used', () => {
+  const r = result(MELI, { edge: { n: 3, type: 'stockinette' } });
+  const abbrs = S.buildKey(r).map(k => k.abbr);
+  for (const a of ['k', 'p', 'k2tog', 'yo', 'ssk', 'RS', 'WS']) assert.ok(abbrs.includes(a), a);
+  assert.ok(!abbrs.includes('kfb'));
+});
+
+test('"to last N sts" inside a star repeat divides evenly (no false warning)', () => {
+  const e = result(`CO 10.\nRow 1: k1, *k2tog, yo; rep from * to last st, k1.`).entries.find(x => x.kind === 'row');
+  assert.deepEqual(e.warnings, []);
+});
+
+test('bracketed remark is kept as a note, not an unknown stitch', () => {
+  const r = rows(`CO 10.\nRows 1-2: Knit (garter border).`);
+  assert.equal(r[0], 'Row 1 (RS): k10, (garter border) (10 sts)');
+});
+
+test('"Knit 6 rows." becomes 6 rows', () => {
+  const r = rows(`CO 5.\nKnit 6 rows. Bind off.`);
+  assert.equal(r.length, 6);
+  assert.equal(r[5], 'Next row (WS): k5 (5 sts)');
+});
+
+test('long established rib folds back into a repeat', () => {
+  const t = `CO 96. Join in the round.\nRnd 1: *k2, p2; rep from * around.\nRnd 2: knit the knits and purl the purls.`;
+  assert.equal(rows(t)[1], 'Rnd 2: (k2, p2) 24 times (96 sts)');
+  assert.ok(rows(t, {}, { repeats: 'expand' })[1].startsWith('Rnd 2: k2, p2, k2, p2, k2'));
+});
+
+log('real-world pasted patterns');
+
+// Made-up pattern with the same shape as a real PDF paste: sizes, wrapped
+// lines, chart labels/key left over from the chart image, markers, a row
+// template that wraps a chart, and "work Chart A N times".
+const MESSY = `BODY (worked flat)
+Note: This piece is worked back and forth in one piece from the
+bottom up.
+Cast on 24 (28, 32) sts.
+SET UP ROW 1 (RS): [K1, p1] 2x, PM, k16 (20, 24), PM, [p1, k1] 2x.
+SET UP ROW 2 (WS): [P1, k1] 2x, SM, p1, *k2, p2; repeat from * to 3 sts before marker, k2, p1, SM,
+[k1, p1] 2x.
+Now you have 24 (28, 32) sts on your needle.
+MAIN PATTERN: Using EDGE METHOD (see below), work Chart B until you have completed 2 (2, 3)
+vertical repeats.
+EDGE METHOD
+ODD ROWS (RS): Wyif sl1 pwise, [k1, p1] 1x, k1, specified Chart pattern, [k1, p1] 2x.
+EVEN ROWS (WS): Wyib sl1 kwise, [p1, k1] 1x, p1, specified Chart pattern, [p1, k1] 2x.
+CHART B
+4
+→ 2
+3
+1 ←
+4 1
+k on RS, p on WS
+yo
+k2tog
+Page 3 of 7
+ROW 1: K1, yo, k2tog, k1.
+ROW 2 and all even numbered rows: Purl.
+ROW 3: K1, k2tog, yo, k1.`;
+
+test('sizes: picks the chosen size everywhere', () => {
+  const r = result(MESSY, { size: 1 });
+  assert.equal(r.sizes.count, 3);
+  assert.equal(r.entries.find(e => e.kind === 'row').count, 28);
+  assert.ok(r.entries.some(e => e.kind === 'check' && e.ok === true && e.n === 28));
+});
+
+test('junk lines (chart numbers, key, page footer) are skipped and reported', () => {
+  const r = result(MESSY);
+  assert.equal(r.skipped.length, 9);
+  assert.ok(r.skipped.includes('Page 3 of 7'));
+  assert.ok(r.assumptions.some(a => /skipped 9 lines/.test(a)));
+});
+
+test('wrapped lines are re-joined', () => {
+  const r = result(MESSY);
+  assert.ok(r.entries.some(e => e.kind === 'note' && /from the bottom up\./.test(e.text)));
+  const setup2 = rows(MESSY)[1];
+  assert.equal(setup2, 'Set-up row 2 (WS): (p1, k1) 2 times, sm, p1, (k2, p2) 3 times, k2, p1, sm, (k1, p1) 2 times (24 sts)');
+});
+
+test('markers: "to 1 st before marker" and sm land where they should', () => {
+  const r = result(MESSY);
+  const rr = r.entries.filter(e => e.kind === 'row');
+  rr.forEach(e => assert.deepEqual(e.warnings, [], `${S.rowLabel(e, r)}: ${e.warnings}`));
+});
+
+test('template + chart: rows written out with the chart repeated between the edges', () => {
+  const out = rows(MESSY);
+  assert.equal(out.length, 2 + 2 * 4);
+  assert.equal(out[2], 'Chart B row 1 (RS): sl1 wyif pwise, k1, p1, k1, sm, (k1, yo, k2tog, k1) 4 times, sm, (k1, p1) 2 times (24 sts)   [repeat 1 of 2]');
+  assert.equal(out[3], 'Chart B row 2 (WS): sl1 wyib kwise, p1, k1, p1, sm, p16, sm, (p1, k1) 2 times (24 sts)   [repeat 1 of 2]');
+  assert.equal(rows(MESSY, { size: 2 }).length, 2 + 3 * 4);
+});
+
+// Optional: real patterns kept out of git in tests/private/.
+(function () {
+  let readText;
+  try {
+    readText = isNode ? f => require('fs').readFileSync(require('path').join(__dirname, f), 'utf8') : f => read('tests/' + f);
+    const t = readText('private/sweater.txt');
+    test('[private] sweater: every row clean, every stitch-count check matches, all 6 sizes', () => {
+      for (let i = 0; i < 6; i++) {
+        const r = result(t, { size: i });
+        const rr = r.entries.filter(e => e.kind === 'row');
+        // Charts B–E are pictures in the PDF, so losing the count after them is expected.
+        rr.forEach(e => assert.deepEqual(e.warnings.filter(w => !/lost track of the stitch count at the chart rows/.test(w)), [], `size ${i + 1}, ${S.rowLabel(e, r)}`));
+        const chartRows = rr.filter(e => e.tree.some(n => n.chartref));
+        assert.ok(chartRows.length >= 64, 'front body rows point to their chart rows');
+        const checks = r.entries.filter(e => e.kind === 'check');
+        assert.ok(checks.length >= 2, 'found the "you have N sts" lines');
+        checks.forEach(c => assert.equal(c.ok, true, `size ${i + 1}: expected ${c.n}, have ${c.have}`));
+        // inline checks like "(= 84 sts remain on spare needle)" too
+        const inline = [];
+        const walk = n => { if (n.kind === 'group') n.iterations.forEach(it => it.forEach(walk)); else if (n.check) inline.push(n); };
+        rr.forEach(e => e.tree.forEach(walk));
+        inline.forEach(c => assert.equal(c.ok, true, `size ${i + 1}: ${c.text}`));
+      }
+    });
+    let charts = null;
+    try { charts = JSON.parse(readText('private/charts.json')); } catch (e) { /* optional */ }
+    if (charts) test('[private] sweater with Charts B–E entered: no warnings at all, all 6 sizes', () => {
+      for (let i = 0; i < 6; i++) {
+        const r = result(t, { size: i, charts });
+        const rr = r.entries.filter(e => e.kind === 'row');
+        rr.forEach(e => assert.deepEqual(e.warnings, [], `size ${i + 1}, ${S.rowLabel(e, r)}`));
+        assert.deepEqual(r.missingCharts, []);
+        assert.ok(rr.filter(e => e.tree.some(n => n.chartLabel && /^Chart [BCDE]/.test(n.chartLabel))).length >= 64);
+      }
+    });
+  } catch (e) { /* no private fixtures here */ }
+})();
+
+test('construction step: spare needle, 3-needle BO, knit the spare sts', () => {
+  const t = `CO 20.\nRow 1: knit.\nSEAM: Place 8 sts on spare needle, fold with RS together, using 3 needle bind off, BO 5 sts (= 2 sts remain on spare needle), PM, k to end.\nJOIN: Slip 1 st on right hand needle to other side of main needle, k all sts on spare needle, k1.\nNow you have 17 sts.`;
+  const r = result(t);
+  const steps = r.entries.filter(e => e.step);
+  assert.equal(steps.length, 2);
+  steps.forEach(e => assert.deepEqual(e.warnings, []));
+  assert.equal(steps[0].count, 15);
+  assert.ok(r.entries.some(e => e.kind === 'check' && e.ok === true && e.n === 17));
+});
+
+test('diagram labels and bullets are cleaned up', () => {
+  const r = result(`●BODY
+CO 10.
+Row 1: knit.
+PM
+3 needle BO
+Fold
+Row 2: purl.`);
+  assert.deepEqual(r.skipped, ['PM', '3 needle BO', 'Fold']);
+  assert.ok(r.entries.some(e => e.kind === 'heading' && e.text === 'BODY'));
+});
+
+test('"*X*, RM, repeat * to * once more" and "Repeat [k1, p1] to marker"', () => {
+  const t = `CO 22. Join in the round.\nRnd 1: k11, pm, k11, pm.\nRnd 2: *Repeat [k1, p1] to 3 sts before marker, k1, p2tog*, RM, repeat * to * once more, SM.\nRnd 3: Repeat [k1, p1] to marker, SM.`;
+  const r = rows(t);
+  assert.equal(r[1], 'Rnd 2: (k1, p1) 4 times, k1, p2tog, rm, (k1, p1) 4 times, k1, p2tog, sm (20 sts)');
+  assert.equal(r[2], 'Rnd 3: (k1, p1) 10 times, sm (20 sts)');
+});
+
+test('"Kfb18" means kfb 18 times; "maker" typo means marker', () => {
+  const r = rows(`CO 10.\nRow 1: Kfb4, pm, k6.\nRow 2: p to maker, sm, p8.`);
+  assert.equal(r[0], 'Row 1 (RS): kfb 4 times, pm, k6 (14 sts)');
+  assert.equal(r[1], 'Row 2 (WS): p6, sm, p8 (14 sts)');
+});
+
+test('"BO N sts using X method as follows: …" keeps the how-to out of the stitches', () => {
+  // Row 1 ends at the k20 end, so after turning, the bind off starts there.
+  const r = result(`CO 30.\nRow 1: k10, pm, k20.\nSTEP 2: BO 10 sts using Elastic BO method as follows: k1, *k1, insert left needle into both sts, k2tog tbl*. Make sure you have 9 sts before next marker.`);
+  const step = r.entries.find(e => e.step);
+  assert.ok(step, 'recognized as a step');
+  assert.deepEqual(step.warnings, []);
+  assert.match(step.howto[0], /How to do the Elastic bind off: k1, \*k1/);
+  assert.equal(step.count, 20);
+});
+
+test('flat rows then rounds: each row\'s own word decides', () => {
+  const t = `CO 4.\nRow 1 (RS): k2, p2.\nRow 2: work as established.\nJoin to work in the round.\nRnd 1: k2, p2.\nRnd 2: knit the knits and purl the purls.`;
+  const r = rows(t);
+  assert.equal(r[1], 'Row 2 (WS): k2, p2 (4 sts)');   // flat: turned, so k↔p and order reversed
+  assert.equal(r[3], 'Rnd 2: k2, p2 (4 sts)');        // round: same as before
+});
+
+log('crochet');
+
+test('foundation chain + sc in 2nd ch from hook', () => {
+  const t = `Ch 11.\nRow 1: sc in 2nd ch from hook and in each ch across. (10)\nRow 2: ch 1, turn, sc in each st across. (10)`;
+  const r = rows(t);
+  assert.equal(r[0], 'Row 1: sc in 2nd ch from hook, sc in each of next 9 sts (10 sts)');
+  assert.equal(r[1], "Row 2: ch 1 (turning ch, doesn't count as a st), turn, sc in each of next 10 sts (10 sts)");
+});
+
+test('amigurumi rounds', () => {
+  const t = `Rnd 1: 6 sc in magic ring (6)\nRnd 2: inc in each st around (12)\nRnd 3: (sc, inc) x6 (18)\nRnd 4: *sc in next 2 sts, inc; rep from * around (24)\nRnd 5: sc 24\nRnd 6: (sc 2, dec) 6 times (18)`;
+  const r = result(t);
+  const rr = r.entries.filter(e => e.kind === 'row');
+  assert.deepEqual(rr.map(e => e.count), [6, 12, 18, 24, 24, 18]);
+  rr.forEach(e => assert.deepEqual(e.warnings, [], `Rnd ${e.num}: ${e.warnings}`));
+  const t3 = rows(t, {}, { repeats: 'group' })[2];
+  assert.equal(t3, 'Rnd 3: (sc in next st, inc) 6 times (18 sts)');
+});
+
+test('ch 3 counts as dc', () => {
+  const t = `Ch 12.\nRow 1: dc in 4th ch from hook and in each ch across. (10)\nRow 2: ch 3 (counts as first dc), turn, dc in each st across. (10)`;
+  const rr = result(t).entries.filter(e => e.kind === 'row');
+  assert.equal(rr[0].count, 9); // 4th ch from hook skips 3 ch, which here don't count
+  assert.ok(rr[0].warnings.some(w => /pattern says 10/.test(w)));
+});
+
+test('UK terms read as UK and shown as UK', () => {
+  const t = `Ch 11.\nRow 1: dc in 2nd ch from hook and in each ch across. (10)`;
+  const r = result(t, { terms: 'uk' });
+  assert.equal(r.entries.find(e => e.kind === 'row').count, 10);
+  const line = S.toText(r).split('\n').find(l => l.startsWith('Row 1'));
+  assert.equal(line, 'Row 1: dc in 2nd ch from hook, dc in each of next 9 sts (10 sts)');
+  const key = S.buildKey(r).find(k => k.abbr === 'dc');
+  assert.match(key.def, /US pattern name: single crochet/);
+});
+
+test('V-stitch cluster in one stitch', () => {
+  const t = `Ch 9.\nRow 1: (dc, ch 1, dc) in 5th ch from hook, sk 1 ch, (dc, ch 1, dc) in next ch, sk next ch, dc in last ch.`;
+  const e = result(t).entries.find(x => x.kind === 'row');
+  assert.deepEqual(e.warnings, []);
+  assert.equal(e.count, 7);
+});
+
+test('diagram labels in the middle of a wrapped sentence are dropped', () => {
+  const t = `CO 20 sts.\nRow 1: k to end.\nFLAP: Turn the piece over, fold your\nPM\nFold\nwork in half, k10, PM, k to end.\nRnd 1: k to marker, sm, p to end.`;
+  const r = result(t);
+  const step = r.entries.find(e => e.kind === 'row' && e.step);
+  assert.ok(step, 'step found');
+  assert.ok(r.skipped.includes('PM') && r.skipped.includes('Fold'));
+  const rnd = r.entries.find(e => e.kind === 'row' && e.isRound);
+  assert.deepEqual(rnd.warnings, []);
+});
+
+test('step label alone on its own line', () => {
+  const t = `CO 20 sts.\nRow 1: k to end.\nFLAP:\nTurn the piece over, k10, PM, k to end.\nRnd 1: k to marker, sm, p to end.`;
+  const r = result(t);
+  assert.ok(r.entries.find(e => e.kind === 'row' && e.step && e.label === 'Flap'));
+  assert.deepEqual(r.entries.find(e => e.kind === 'row' && e.isRound).warnings, []);
+});
+
+test('"remove all markers" inside a directive sentence still removes them', () => {
+  const t = `CO 12 sts.\nSet-up row: k6, pm, k6.\nBEGIN: Work Chart A for 2 rows. Remove all markers in last row.\nCHART A\nRow 1: k to end.\nRow 2: p to end.\nAFTER\nRnd 1: k to end.`;
+  const r = result(t);
+  const rnd = r.entries.filter(e => e.kind === 'row').pop();
+  assert.deepEqual(rnd.warnings, []);
+  assert.ok(!/sm/.test(S.toText(r).split('\n').filter(l => /^Rnd 1/.test(l))[0]));
+});
+
+test('rows that need markers when none were ever placed get one clear note', () => {
+  const t = `Rnd 1: *k to 3 sts before marker, k2tog, k1*, rm, rep * to * once more, sm.\nRnd 2: k to marker, sm.`;
+  const rr = result(t, { castOn: 40 }).entries.filter(e => e.kind === 'row');
+  assert.equal(rr[0].warnings.length, 1);
+  assert.match(rr[0].warnings[0], /no markers were placed/);
+  assert.equal(rr[1].warnings.length, 1);
+  assert.match(rr[1].warnings[0], /needs markers too/);
+});
+
+test('charts that are only pictures: rows point to the chart row on each part', () => {
+  const t = `CO 30 sts.
+Set-up row (WS): p10, pm, p10, pm, p10.
+CHART A
+Row 1: k to end.
+Row 2: p to end.
+BODY
+Row 1 (RS): Work Chart B to 1st marker, sm, work Chart A to last marker, sm, work Chart B to end.
+NEXT 3 ROWS: Work in pattern as established, ending with Row 4 of Chart B.
+NEXT 2 ROWS: Work Chart C for each Front, Chart A for Back.
+Row 1 (WS): p to end.`;
+  const r = result(t);
+  const txt = S.toText(r).split('\n');
+  assert.ok(r.entries.some(e => e.kind === 'warning' && /Charts B and C aren't written out/.test(e.text)));
+  const line = n => txt.filter(l => /^(Row|Next row)/.test(l))[n];
+  assert.match(line(0), /^Row 1 \(RS\): Chart B row 1 to the 1st marker, sm, Chart A row 1: k10, sm, Chart B row 1 to the end$/);
+  assert.match(line(1), /Chart B row 2 .*Chart A row 2 to the last marker/);
+  assert.match(line(2), /Chart B row 3 .*Chart A row 1 to the last marker/);   // Chart A has 2 rows, so it wraps
+  assert.ok(!/ending with/.test(line(2)));
+  assert.match(line(3), /Chart B row 4 .*\(ending with row 4 of chart b\)/);
+  assert.match(line(4), /Chart C row 1 on each front, Chart A row 1 on the back/);
+  assert.match(line(5), /Chart C row 2 on each front, Chart A row 2 on the back/);
+  const last = r.entries.filter(e => e.kind === 'row').pop();
+  assert.equal(last.warnings.length, 1);
+  assert.match(last.warnings[0], /lost track of the stitch count at the chart rows/);
+});
+
+test('"to N sts before last marker", set-up row with notes, "BO in pattern to marker"', () => {
+  const t = `CO 24 sts.\nSet-up row: k4, pm, k8, pm, k8, pm, k4.\nSET UP ROW (Begin work back and forth)(WS): p2, *k2, p2; keep markers in place, repeat from * to 2 sts before last marker, p2, sm, p4.\nBIND OFF (RS): [Regular BO in pattern to marker, RM] 3x, BO in pattern to end. Cut yarn.`;
+  const r = result(t);
+  const rows = r.entries.filter(e => e.kind === 'row');
+  assert.ok(r.entries.some(e => e.kind === 'note' && e.text === 'Begin work back and forth.'));
+  assert.equal(S.rowLabel(rows[1]), 'Set-up row');
+  assert.equal(rows[1].side, 'WS');
+  assert.deepEqual(rows[1].warnings, []);
+  assert.equal(rows[1].count, 24);
+  assert.equal(S.rowLabel(rows[2]), 'Bind off');
+  assert.ok(!rows[2].warnings.some(w => /recognize/.test(w)), rows[2].warnings.join(' / '));
+});
+
+test('"3 vertical pattern repeats"', () => {
+  const t = `CO 10 sts.\nWork Chart A until you have completed 3 vertical pattern repeats.\nCHART A\nRow 1: k to end.\nRow 2: p to end.`;
+  const rows = result(t).entries.filter(e => e.kind === 'row');
+  assert.equal(rows.length, 6);
+});
+
+test('chart editor grid → written rows: RS right to left, WS left to right', () => {
+  const txt = S.chartToText({ name: 'b', rows: ['/..-', '/..-', 'xo..'] });
+  assert.equal(txt, [
+    'CHART B (from the chart editor)',
+    'Row 1 (RS): p1, k2, k2tog.',
+    'Row 2 (WS): p2tog, p2, k1.',
+    'Row 3 (RS): k2, yo.',
+  ].join('\n'));
+  assert.equal(S.chartToText({ name: 'C', round: true, rows: ['.-'] }).split('\n')[1], 'Rnd 1: p1, k1.');
+});
+
+test('charts from the editor are worked across their part of the row', () => {
+  const t = `CO 12 sts.\nSet-up row (WS): p2, pm, p8, pm, p2.\nRow 1 (RS): k2, sm, work Chart B to next marker, sm, k2.\nNEXT 3 ROWS: Work in pattern as established.`;
+  const charts = [{ name: 'B', rows: ['.o.', '...', '/.x', 'x..'] }];
+  const r = result(t, { charts });
+  const rows = r.entries.filter(e => e.kind === 'row');
+  const txt = S.toText(r).split('\n').filter(l => /^(Row|Next)/.test(l));
+  assert.equal(txt[0], 'Row 1 (RS): k2, sm, Chart B row 1: (k1, yo, k1) 4 times, sm, k2 (16 sts)');
+  assert.match(txt[1], /Chart B row 2: p12/);
+  assert.match(txt[2], /Chart B row 3: \(k1, k2tog\) 4 times/);
+  assert.deepEqual(rows.flatMap(e => e.warnings), []);
+  assert.equal(rows[rows.length - 1].count, 12);   // 12 → 16 (yo) → 16 → 12 (k2tog)
+  assert.ok(!r.entries.some(e => e.kind === 'warning'), 'no "chart is a picture" note');
+  assert.deepEqual(r.missingCharts, []);
+});
+
+test('craft auto-detect', () => {
+  assert.equal(S.detectCraft('Rnd 1: 6 sc in magic ring'), 'crochet');
+  assert.equal(S.detectCraft('Row 1: k2, p2'), 'knit');
+});
+
+log(`\n${pass} passed, ${fail} failed`);
+if (isNode) process.exit(fail ? 1 : 0); else if (fail) throw new Error(fail + ' failed');

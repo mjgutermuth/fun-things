@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-0L3FCQPH2L"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+
+  gtag('config', 'G-0L3FCQPH2L');
+</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stitch Sort — fun things</title>
+    <link rel="preload" href="../fonts/Labnote.ttf" as="font" type="font/ttf" crossorigin>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <header class="page-header">
+        <a href="../" class="back-link">← fun things</a>
+        <h1>stitch sort</h1>
+        <p class="tagline">paste a knit or crochet pattern, get it back row by row</p>
+    </header>
+
+    <main class="layout">
+        <!-- ── INPUT ── -->
+        <section class="card input-card">
+            <div class="card-head">
+                <label for="pattern" class="card-title">your pattern</label>
+                <select id="example" aria-label="Load an example">
+                    <option value="">try an example…</option>
+                    <option value="lace">knit: lace scarf</option>
+                    <option value="edge">knit: edge stitches + "as established"</option>
+                    <option value="hat">knit: ribbed hat (in the round)</option>
+                    <option value="blanket">crochet: rows</option>
+                    <option value="ami">crochet: amigurumi ball</option>
+                </select>
+            </div>
+            <textarea id="pattern" spellcheck="false" placeholder="Paste the written pattern here, e.g.
+
+Cast on 24 sts.
+Row 1 (RS): k2, *p2, k2; rep from * to end.
+Row 2: work as established.
+Repeat rows 1–2 three more times."></textarea>
+
+            <div class="settings">
+                <div class="setting hidden" id="sizeSetting">
+                    <span class="setting-label">size</span>
+                    <div class="seg" id="sizeSeg"></div>
+                </div>
+                <div class="setting">
+                    <span class="setting-label">craft</span>
+                    <div class="seg" data-name="craft">
+                        <button data-v="auto" class="on">auto</button>
+                        <button data-v="knit">knit</button>
+                        <button data-v="crochet">crochet</button>
+                    </div>
+                    <span class="detected" id="detected"></span>
+                </div>
+                <div class="setting">
+                    <span class="setting-label">worked</span>
+                    <div class="seg" data-name="worked">
+                        <button data-v="auto" class="on">auto</button>
+                        <button data-v="flat">flat (rows)</button>
+                        <button data-v="round">in the round</button>
+                    </div>
+                </div>
+                <div class="setting">
+                    <label class="setting-label" for="castOn" id="castOnLabel">cast on</label>
+                    <input type="number" id="castOn" min="0" placeholder="from pattern">
+                    <span class="hint" id="castOnHint">only if the pattern doesn't say</span>
+                </div>
+                <div class="setting knit-only">
+                    <span class="setting-label">row 1 is</span>
+                    <div class="seg" data-name="firstSide">
+                        <button data-v="RS" class="on">right side</button>
+                        <button data-v="WS">wrong side</button>
+                    </div>
+                </div>
+                <div class="setting knit-only flat-only">
+                    <label class="setting-label" for="edgeN">edge sts</label>
+                    <input type="number" id="edgeN" min="0" value="0">
+                    <span class="hint">each side, if not in the pattern</span>
+                    <div class="seg small" data-name="edgeType">
+                        <button data-v="stockinette" class="on">stockinette</button>
+                        <button data-v="garter">garter</button>
+                    </div>
+                </div>
+                <div class="setting crochet-only">
+                    <span class="setting-label">terms</span>
+                    <div class="seg" data-name="terms">
+                        <button data-v="auto" class="on">auto</button>
+                        <button data-v="us">US</button>
+                        <button data-v="uk">UK</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="charts-box knit-only">
+                <div class="charts-head">
+                    <span class="setting-label">charts</span>
+                    <button type="button" class="chip-btn" id="addChart">+ add a chart</button>
+                    <span class="hint">for charts that are only a picture in your pattern</span>
+                </div>
+                <div class="chart-suggest hidden" id="chartSuggest"></div>
+                <div id="chartList"></div>
+            </div>
+        </section>
+
+        <!-- ── OUTPUT ── -->
+        <section class="card output-card">
+            <div class="card-head">
+                <span class="card-title">row by row</span>
+                <div class="actions">
+                    <button id="copyBtn" class="ghost">copy</button>
+                    <button id="printBtn" class="ghost">print</button>
+                </div>
+            </div>
+            <div class="display">
+                <div class="seg small" data-name="style">
+                    <button data-v="abbr" class="on">abbreviations</button>
+                    <button data-v="words">spelled out</button>
+                </div>
+                <div class="seg small" data-name="repeats">
+                    <button data-v="auto" class="on">repeats: auto</button>
+                    <button data-v="expand">write out</button>
+                    <button data-v="group">keep grouped</button>
+                </div>
+                <label class="check edge-only"><input type="checkbox" id="keepEdges"> show edge sts separately</label>
+            </div>
+
+            <div id="empty" class="empty">Your rows will show up here.</div>
+            <ol id="rows" class="rows"></ol>
+            <p class="tap-hint" id="tapHint">tap a row to mark it done</p>
+
+            <div id="notesBox" class="notes hidden">
+                <h2>notes</h2>
+                <ul id="notes"></ul>
+            </div>
+
+            <div id="keyBox" class="key hidden">
+                <h2>abbreviations</h2>
+                <dl id="key"></dl>
+            </div>
+        </section>
+    </main>
+
+    <footer>written patterns only for now · charts &amp; schematics coming later</footer>
+
+    <script src="stitches.js"></script>
+    <script src="core.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>

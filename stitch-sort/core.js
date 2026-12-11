@@ -1,0 +1,2189 @@
+/* stitch-sort core: reads a written pattern, works out every row stitch by stitch,
+ * and writes it back out in plain row-by-row form.
+ *
+ * Pipeline:  text → lines → program (ordered rows, notes, repeats)
+ *                 → simulate (tracks every stitch on the needle/hook)
+ *                 → render (abbreviations or words, expanded or grouped)
+ *
+ * The program step only knows about rows. Each craft supplies its own
+ * normalizer + op parser + op runner, so another craft (e.g. sewing steps)
+ * could plug in its own reader later and reuse the render/notes plumbing.
+ */
+(function (root) {
+  'use strict';
+
+  const Defs = (typeof module !== 'undefined' && module.exports)
+    ? require('./stitches.js')
+    : root.StitchDefs;
+  const { KNIT, KNIT_MODS, CROCHET, CROCHET_EXTRA, GENERAL, cableDef } = Defs;
+
+  // ───────────────────────── helpers ─────────────────────────
+
+  const WORDNUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
+    nine: 9, ten: 10, eleven: 11, twelve: 12, once: 1, twice: 2, thrice: 3 };
+  const NUMW = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)';
+
+  function toNum(s) {
+    if (s == null || s === '') return null;
+    s = String(s).toLowerCase().trim();
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    return WORDNUM[s] ?? null;
+  }
+
+  function ordinal(n) {
+    const s = ['th', 'st', 'nd', 'rd'], v = n % 100;
+    return n + (s[(v - 20) % 10] || s[v] || s[0]);
+  }
+
+  function plural(n, one, many) { return n === 1 ? one : (many || one + 's'); }
+
+  /** Split on , ; . at bracket depth 0. */
+  function splitTop(s) {
+    const parts = [];
+    let depth = 0, cur = '';
+    for (const ch of s) {
+      if (ch === '(' || ch === '[') depth++;
+      if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+      if (depth === 0 && (ch === ',' || ch === ';' || ch === '.')) { parts.push(cur); cur = ''; }
+      else cur += ch;
+    }
+    parts.push(cur);
+    return parts.map(p => p.trim()).filter(Boolean);
+  }
+
+  function matchClose(s, start) {
+    let depth = 0;
+    for (let i = start; i < s.length; i++) {
+      if (s[i] === '(' || s[i] === '[') depth++;
+      else if (s[i] === ')' || s[i] === ']') { depth--; if (depth === 0) return i; }
+    }
+    return -1;
+  }
+
+  /** "*k2, p2; rep from * to end" → "(k2, p2) §rep §end" */
+  function convertStars(s) {
+    // "*k1, p2tog*, rm, rep * to * once more" → write the starred part out again.
+    const between = /\*([^*]+?)\*\s*([,;]?[^*]*?)[,;]?\s*rep(?:eat)?\s+(?:from\s+)?\*\s*to\s*\*\s*(?:(once|twice|thrice|\d+)\s*(?:more\s+)?(?:times?)?\s*(?:more)?)?/;
+    let g = 0, mb;
+    while ((mb = s.match(between)) && g++ < 10) {
+      const n = mb[3] ? (WORDNUM[mb[3]] || +mb[3]) : 1;
+      const body = mb[1].trim().replace(/[,;]$/, '');
+      const mid = mb[2].trim().replace(/^[,;]\s*/, '');
+      const parts = [body, ...(mid ? [mid] : []), ...Array(n).fill(body)];
+      s = s.slice(0, mb.index) + parts.join(', ') + s.slice(mb.index + mb[0].length);
+    }
+    const re = /\*+\s*([^*]+?)\s*\**\s*[,;.]?\s*rep(?:eat)?\s+(?:from\s+)?\*+\s*([^,;.()]*)/;
+    let guard = 0, m;
+    while ((m = s.match(re)) && guard++ < 20) {
+      s = s.slice(0, m.index) + `(${m[1].replace(/[,;.\s]+$/, '')}) §rep ${m[2].trim() || '§end'} ` + s.slice(m.index + m[0].length);
+    }
+    return s;
+  }
+
+  /** Parse a repeat spec after a group: "4 times", "x4", "§end", "§last3", "2 more times". */
+  function parseRepSpec(rest, starred) {
+    const pre = rest.match(/^\s*(?:(?:§rep|rep(?:eat)?)(?=\s|$))?\s*/)[0];
+    const r = rest.slice(pre.length);
+    const tests = [
+      [/^§bm(\d+)/, m => ({ mode: 'last', n: +m[1], marker: true })],
+      [/^§blm(\d+)/, m => ({ mode: 'last', n: +m[1], marker: true, lastMarker: true })],
+      [/^§last(\d+)/, m => ({ mode: 'last', n: +m[1] })],
+      [/^§end/, () => ({ mode: 'end' })],
+      [/^(\d+)\s*more\s*times|^(\d+)\s*times\s*more/, m => ({ mode: 'more', n: +(m[1] || m[2]) })],
+      [/^(once|twice|thrice)\s*more/, m => ({ mode: 'more', n: WORDNUM[m[1]] })],
+      [/^(?:a\s+total\s+of\s+)?(\d+)\s*times(?:\s+(?:in\s+all|total|in\s+total))?/, m => ({ mode: 'times', n: +m[1] })],
+      [/^[x*]\s*(\d+)/, m => ({ mode: 'times', n: +m[1] })],
+      [/^(\d+)\s*x(?![a-z])/, m => ({ mode: 'times', n: +m[1] })],
+      [/^(once|twice|thrice)/, m => ({ mode: 'times', n: WORDNUM[m[1]] })],
+    ];
+    for (const [re, fn] of tests) {
+      const m = r.match(re);
+      if (m) {
+        const rep = fn(m);
+        if (rep.mode === 'more') rep.n += 1;           // "3 more times" = 4 in total
+        if (rep.mode === 'more') rep.mode = 'times';
+        return { rep, len: pre.length + m[0].length };
+      }
+    }
+    return { rep: starred ? { mode: 'end' } : { mode: 'times', n: 1 }, len: pre.length };
+  }
+
+  // ───────────────────────── knitting reader ─────────────────────────
+
+  function normKnit(s) {
+    s = ' ' + s.toLowerCase() + ' ';
+    s = s.replace(/[–—]/g, '-').replace(/×/g, 'x').replace(/[’‘]/g, "'");
+    s = s.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g, w => WORDNUM[w]);
+    s = s.replace(/\bstitches\b/g, 'sts').replace(/\bstitch\b/g, 'st');
+
+    // "Work as established" and friends → §est
+    s = s.replace(/\b(?:work(?:ing)?\s+(?:even\s+)?)?k(?:nit)?\s+(?:all\s+)?(?:the\s+)?k(?:nit)?s?(?:\s+sts)?\s+(?:and|&)\s+p(?:url)?\s+(?:all\s+)?(?:the\s+)?p(?:url)?s?(?:\s+sts)?(?:\s+as\s+they\s+(?:appear|face\s+you|present\s+themselves))?/g, ' §est ');
+    s = s.replace(/\bp(?:url)?\s+(?:the\s+)?p(?:url)?s\s+(?:and|&)\s+k(?:nit)?\s+(?:the\s+)?k(?:nit)?s/g, ' §est ');
+    s = s.replace(/\bwork(?:ing)?\s+(?:even\s+)?(?:(?:all\s+)?(?:the\s+)?(?:rem\s+)?sts\s+)?(?:as\s+(?:established|est\b|set|they\s+(?:appear|present\s+themselves|face\s+you))|in\s+(?:established\s+|est\s+)?(?:patt(?:ern)?|rib(?:bing)?)(?:\s+as\s+(?:established|set))?)/g, ' §est ');
+    s = s.replace(/\b(?:in\s+patt(?:ern)?\s+)?as\s+(?:established|set)\b/g, ' §est ');
+
+    s = s.replace(/\bmaker\b/g, 'marker')
+      .replace(/\b([kp]fb)\s*(\d+)\b/g, '$1 x$2');
+    // Directions that aren't stitches: "keep markers in place", "using basic rows repeat method", "ending with row 16 of chart b and row 8 of chart a".
+    s = s.replace(/(^|[,;:]\s*|\s)((?:keep(?:ing)?\s+(?:all\s+)?(?:the\s+)?markers?|using\s+(?!(?:a\s+|the\s+)?(?:3|three)[- ]needle)[a-z0-9 ]*?\s+method|(?:ending|end)\s+with\s+(?:a\s+)?(?:rs|ws|row|rnd|round)\b|(?:cut|break)\s+(?:the\s+)?yarn\b)[^,;.()]*)/g,
+      (m, pre, clause, off, str) => str[off + pre.length - 1] === '(' ? m : `${pre}(${clause.trim()})`);
+    // "work Chart B to 2nd marker (Left Front)", "Chart C for each Front"
+    s = s.replace(/(?<!\bof\s)\b(?:work\s+)?chart\s+([a-z])\b(?:\s+row\s+(\d+))?(?:\s+to\s+(?:the\s+)?(?:(\d+)(?:st|nd|rd|th)|(last|next))\s+(?:marker|m)\b|\s+to\s+(?:the\s+)?end\b)?(?:\s*\(([^)]*)\)|\s+(?:for|on)\s+((?:each|both|the)\s+)?((?:left\s+|right\s+)?(?:fronts?|back|sleeves?|sides?)))?/g,
+      (m, c, row, nth, which, paren, each, part) => {
+        // Coded so later clean-ups (which drop "next", "the", …) can't touch it.
+        const to = nth ? nth : which ? which[0] : /\bto\s+(?:the\s+)?end\b/.test(m) ? 'e' : '';
+        const where = (paren || ((each || '') + (part || ''))).trim().replace(/\s+/g, '_');
+        return ` §chart[${c};${row || ''};${to};${where}] `;
+      });
+    // "make sure you have 17 sts before next marker"
+    s = s.replace(/\b(?:make\s+sure|check\s+that|check)?\s*(?:you\s+(?:should\s+)?(?:now\s+)?)?have\s+(\d+)\s+sts\s+(?:left\s+)?before\s+(?:the\s+)?(?:next\s+)?(?:marker|m)\b[^,;.]*/g, ' §ckm$1 ');
+    // Construction steps: spare needles, 3-needle bind off, moving stitches.
+    s = s.replace(/\b(?:place|put|slip|transfer|move)\s+(?:the\s+)?(\d+)\s+sts\s+(?:on|to|onto)\s+(?:a\s+|the\s+)?(?:spare|extra|second|separate|holding)\s+needle\b/g, ' spare$1 ')
+      .replace(/\b(?:then\s+)?(?:using|with|work(?:ing)?)\s+(?:a\s+|the\s+)?(?:3|three)[- ]needle\s+(?:bind[- ]off|bo|cast[- ]off)(?:\s+method)?(?:\s*\([^)]*\))?\s*,?\s*(?:bind\s+off|bo|cast\s+off)\s+(\d+)\s*(?:sts)?/g, ' bo3n$1 ')
+      .replace(/\b(?:3|three)[- ]needle\s+(?:bind[- ]off|bo)\s+(\d+)\s*(?:sts)?/g, ' bo3n$1 ')
+      .replace(/\bsl(?:ip)?\s+(?:the\s+)?(?:1\s+)?sts?\s+(?:on|from)\s+(?:the\s+)?right[- ]hand\s+needle\s+(?:to|onto)\s+(?:the\s+)?(?:other\s+(?:side|end|tip)|left[- ]hand\s+needle)[^,;.]*/g, ' mvrh ')
+      .replace(/\bk(?:nit)?\s+(?:all\s+)?(?:the\s+)?(?:sts|stitches)\s+(?:on|from)\s+(?:the\s+)?spare\s+needle\b/g, ' kspare ');
+    s = s.replace(/\bpick(?:ed)?\s*up\s+(?:and\s+knit|and\s+k|&\s*k)\s+(\d+)\s*(?:sts?)?(?:\s+((?:from|along|through|in|into)\s+[^,;.]*))?/g, (m, n, where) => ` pu${n}${where ? '{' + where.trim() + '}' : ''} `)
+      .replace(/\b(?:do\s+not|don'?t)\s+turn(?:\s+(?:the\s+)?work)?\b/g, ' noturn ')
+      .replace(/\bturn(?:\s+(?:the\s+)?work)?\b/g, ' turn ')
+      .replace(/\bwith\s+(?:the\s+)?(?:working|main|waste|contrast|another|new|separate)?\s*(?:colou?r\s+)?(?:yarn|needles?|mc|cc)\b(?:\s+and\s+(?:yarn|needles?))?/g, ' ')
+      .replace(/\bto\s+(\d+)\s+sts?\s+before\s+(?:the\s+)?last\s+(?:marker|m)\b/g, (m, n) => ` §blm${n} `)
+      .replace(/\bto\s+(?:the\s+)?last\s+(?:marker|m)\b/g, ' §blm0 ')
+      .replace(/\bto\s+(\d+)\s+sts?\s+before\s+(?:the\s+)?(?:next\s+)?(?:marker|m)\b/g, (m, n) => ` §bm${n} `)
+      .replace(/\bto\s+(?:the\s+)?(?:next\s+)?(?:marker|m)\b/g, ' §bm0 ');
+    s = s.replace(/\bknit\s+(\d)\s+(?:sts\s+)?tog(?:ether)?\b/g, 'k$1tog')
+      .replace(/\bpurl\s+(\d)\s+(?:sts\s+)?tog(?:ether)?\b/g, 'p$1tog')
+      .replace(/\bk\s*(\d)\s*tog\b/g, 'k$1tog').replace(/\bp\s*(\d)\s*tog\b/g, 'p$1tog')
+      .replace(/\byarn\s*over\b|\byon\b|\byfwd\b|\byrn\b/g, 'yo')
+      .replace(/\bslip,?\s+slip,?\s+slip,?\s+knit\b/g, 'sssk')
+      .replace(/\bslip,?\s+slip,?\s+knit\b/g, 'ssk').replace(/\bslip,?\s+slip,?\s+purl\b/g, 'ssp')
+      .replace(/\bthrough\s+(?:the\s+)?back\s+loops?\b|\bt\.?b\.?l\b\.?/g, 'tbl')
+      .replace(/\bwith\s+yarn\s+in\s+(?:front|frt)\b|\bwyf\b/g, 'wyif')
+      .replace(/\bwith\s+yarn\s+in\s+back\b|\bwyb\b/g, 'wyib')
+      .replace(/\bknitwise\b|\bk-?wise\b/g, 'kwise').replace(/\bpurlwise\b|\bp-?wise\b/g, 'pwise')
+      .replace(/\bmake\s*(?:1|one)\s*(?:left|l)\b/g, 'm1l')
+      .replace(/\bmake\s*(?:1|one)\s*(?:right|r)\b/g, 'm1r')
+      .replace(/\bmake\s*(?:1|one)\s*(?:purl(?:wise)?|p)\b/g, 'm1p')
+      .replace(/\bmake\s*(?:1|one)\b/g, 'm1l').replace(/\bm1\b/g, 'm1l')
+      .replace(/\bk1?f&?b\b/g, 'kfb').replace(/\bp1?f&?b\b/g, 'pfb')
+      .replace(/\bskpo\b|\bsl\s*1,?\s*k\s*1,?\s*psso\b/g, 'skp')
+      .replace(/\bsk2po\b|\bsl\s*1,?\s*k2tog,?\s*psso\b/g, 'sk2p')
+      .replace(/\bs2kpo?2?\b|\bcdd\b|\bsl\s*2(?:\s*tog(?:ether)?)?(?:\s*kwise)?,?\s*k\s*1,?\s*p2sso\b/g, 's2kp')
+      .replace(/\bbind\s+off\b|\bcast\s+off\b/g, 'bo').replace(/\bcast\s+on\b/g, 'co')
+      .replace(/\bplace\s+(?:a\s+)?marker\b/g, 'pm').replace(/\bslip\s+(?:the\s+)?marker\b/g, 'sm')
+      .replace(/\bremove\s+(?:the\s+)?marker\b/g, 'rm')
+      .replace(/\bmake\s+(?:a\s+)?bobble\b/g, 'mb')
+      .replace(/\bslip(?:ped)?\b/g, 'sl')
+      .replace(/\bknit\b/g, 'k').replace(/\bpurl\b/g, 'p')
+      .replace(/\brepeat\b/g, 'rep').replace(/\bremaining\b/g, 'rem')
+      .replace(/\bto\s+(?:the\s+)?last\s+(\d+)?\s*sts?\b/g, (m, n) => ` §last${n || 1} `)
+      .replace(/\bto\s+(\d+)\s+sts?\s+before\s+(?:the\s+)?end\b/g, (m, n) => ` §last${n} `)
+      .replace(/\bto\s+(?:the\s+)?end(?:\s+of\s+(?:the\s+)?(?:row|rnd|round))?\b|\bacross(?:\s+(?:the\s+)?row)?\b|\baround\b|\ball\s+(?:rem\s+)?sts\b|\brem\s+sts\b|\beach\s+st\b/g, ' §end ')
+      .replace(/\b(?:the\s+)?(?:next|following)\b/g, ' ')
+      .replace(/\bthen\b/g, ',')
+      .replace(/\s(?:and|&)\s/g, ', ');
+    s = s.replace(/\b(?:(regular|elastic|stretchy|loose|tubular|i-cord)\s+)?bo\s+in\s+patt(?:ern)?\s+(§bl?m\d+|§end|§last\d+)/g,
+      (m, how, fill) => `bo ${fill} (in pattern${how && how !== 'regular' ? `, ${how} method` : ''})`);
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  const KNIT_MULTI = Object.keys(KNIT).filter(k => !KNIT[k].numbered).sort((a, b) => b.length - a.length);
+
+  function multiplier(rest) {
+    const m = rest.match(/^\s*(?:x\s*(\d+)|(\d+)\s*times|(twice|thrice))/);
+    if (!m) return { n: 1, len: 0 };
+    return { n: m[1] ? +m[1] : m[2] ? +m[2] : WORDNUM[m[3]], len: m[0].length };
+  }
+
+  function parseFill(rest) {
+    const m = rest.match(/^\s*(?:sts?\s*)?(§end|§last(\d+)|§bm(\d+)|§blm(\d+))/);
+    if (!m) return { fill: null, len: 0 };
+    if (m[4] != null) return { fill: { last: +m[4], marker: true, lastMarker: true }, len: m[0].length };
+    if (m[3] != null) return { fill: { last: +m[3], marker: true }, len: m[0].length };
+    return { fill: { last: m[2] ? +m[2] : 0 }, len: m[0].length };
+  }
+
+  /** Parse one knitting op at the start of s. Returns {op, len} or null. */
+  function parseKnitOp(s) {
+    let m;
+    if ((m = s.match(/^§sub/))) return { op: { type: 'sub' }, len: m[0].length };
+    if ((m = s.match(/^§chart\[([a-z]);(\d*);([^;]*);([^\]]*)\]/)))
+      return { op: { type: 'chartref', chart: m[1].toUpperCase(), row: m[2] ? +m[2] : null, to: ({ n: 'next', l: 'last', e: 'end' })[m[3]] || m[3] || null, where: m[4].replace(/_/g, ' ') || null }, len: m[0].length };
+    if ((m = s.match(/^§ckm(\d+)/))) return { op: { type: 'ncheck', n: +m[1], where: 'beforeMarker', text: `${m[1]} sts before the next marker` }, len: m[0].length };
+    if ((m = s.match(/^(spare|bo3n)(\d+)/))) return { op: { type: 'st', id: m[1], n: +m[2], mods: [] }, len: m[0].length };
+    if ((m = s.match(/^(mvrh|kspare)\b/))) return { op: { type: 'st', id: m[1], n: 1, mods: [] }, len: m[0].length };
+    if ((m = s.match(/^pu(\d+)(?:\{([^}]*)\})?/))) return { op: { type: 'st', id: 'pu', n: +m[1], mods: [], where: m[2] || null }, len: m[0].length };
+    if ((m = s.match(/^(noturn|turn)\b/))) return { op: { type: 'st', id: m[1], n: 1, mods: [] }, len: m[0].length };
+    // "wyif sl1 pwise": modifier written before the slip
+    if ((m = s.match(/^(wyif|wyib)\s+(?=sl)/))) {
+      const r = parseKnitOp(s.slice(m[0].length));
+      if (r && r.op.id === 'sl') { r.op.mods = [m[1], ...r.op.mods.filter(x => x !== m[1])]; return { op: r.op, len: m[0].length + r.len }; }
+    }
+    if ((m = s.match(/^§est\s*(?:(§end)|§last(\d+)|(?:over\s+)?(\d+)\s*sts?)?/))) {
+      if (m[3]) return { op: { type: 'estab', n: +m[3] }, len: m[0].length };
+      return { op: { type: 'estab', fill: { last: m[2] ? +m[2] : 0 } }, len: m[0].length };
+    }
+    // Cables: c4f, c6b, t3f, 2/2 rc, 2/2 lpc
+    if ((m = s.match(/^(c|t)(\d+)(f|b|l|r)(?![a-z])/))) {
+      const n = +m[2], dir = (m[3] === 'f' || m[3] === 'l') ? 'front' : 'back';
+      return { op: { type: 'st', id: 'cable', cable: { text: m[0], n, dir }, n: 1 }, len: m[0].length };
+    }
+    if ((m = s.match(/^(\d)\/(\d)\s*(r|l)p?c(?![a-z])/))) {
+      const n = +m[1] + +m[2], dir = m[3] === 'l' ? 'front' : 'back';
+      return { op: { type: 'st', id: 'cable', cable: { text: m[0].toUpperCase(), n, dir }, n: 1 }, len: m[0].length };
+    }
+    for (const key of KNIT_MULTI) {
+      if (s.startsWith(key) && !/[a-z0-9]/.test(s[key.length] || '')) {
+        let len = key.length;
+        const mods = [];
+        const t = s.slice(len).match(/^\s*tbl/);
+        if (t) { mods.push('tbl'); len += t[0].length; }
+        const mult = multiplier(s.slice(len));
+        len += mult.len;
+        const fill = KNIT[key].consumes > 0 && mult.len === 0 ? parseFill(s.slice(len)) : { fill: null, len: 0 };
+        return { op: { type: 'st', id: key, n: mult.n, mods, fill: fill.fill }, len: len + fill.len };
+      }
+    }
+    if ((m = s.match(/^(k|p)\s*(\d+)?\s*(tbl)?(?![a-z0-9])/))) {
+      const id = m[3] ? m[1] + 'tbl' : m[1];
+      let len = m[0].length;
+      const f = parseFill(s.slice(len));
+      len += f.len;
+      const tail = s.slice(len).match(/^\s*sts?\b/);
+      if (tail) len += tail[0].length;
+      return { op: { type: 'st', id, n: m[2] ? +m[2] : null, fill: f.fill, mods: [] }, len };
+    }
+    if ((m = s.match(/^sl\s*(\d+)?\s*(?:sts?)?((?:\s*(?:kwise|pwise|wyib|wyif))*)/))) {
+      const mods = (m[2].match(/kwise|pwise|wyib|wyif/g) || []);
+      return { op: { type: 'st', id: 'sl', n: m[1] ? +m[1] : 1, mods: mods.sort((a, b) => (b.startsWith('wy') ? 1 : 0) - (a.startsWith('wy') ? 1 : 0)) }, len: m[0].length };
+    }
+    if ((m = s.match(/^bo\s*(\d+)?\s*(?:sts?)?(?:\s*(?:kwise|pwise|in\s+patt(?:ern)?))?/))) {
+      let len = m[0].length;
+      const f = m[1] ? { fill: null, len: 0 } : parseFill(s.slice(len));
+      len += f.len;
+      const fill = f.fill || (m[1] ? null : { last: 0 });
+      return { op: { type: 'st', id: 'bo', n: m[1] ? +m[1] : null, fill, mods: [] }, len };
+    }
+    if ((m = s.match(/^co\s*(\d+)\s*(?:sts?)?/))) {
+      return { op: { type: 'st', id: 'co', n: +m[1], mods: [] }, len: m[0].length };
+    }
+    return null;
+  }
+
+  // ───────────────────────── crochet reader ─────────────────────────
+
+  const UK_TO_US = { trtr: 'dtr', dtr: 'tr', htr: 'hdc', tr: 'dc', dc: 'sc', ss: 'slst' };
+
+  function normCrochet(s, terms) {
+    s = ' ' + s.toLowerCase() + ' ';
+    s = s.replace(/[–—]/g, '-').replace(/×/g, 'x').replace(/[’‘]/g, "'");
+    s = s.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g, w => WORDNUM[w]);
+    s = s.replace(/\bstitches\b/g, 'sts').replace(/\bstitch\b/g, 'st');
+    s = s.replace(/\bslip\s+st\b|\bsl\s*st\b|\bslst\b/g, 'slst');
+    if (terms === 'uk') {
+      s = s.replace(/\bhalf[\s-]+treble(?:\s+crochet)?\b/g, 'htr')
+        .replace(/\btriple\s+treble(?:\s+crochet)?\b/g, 'trtr')
+        .replace(/\bdouble\s+treble(?:\s+crochet)?\b/g, 'dtr')
+        .replace(/\bdouble\s+crochet\b/g, 'dc')
+        .replace(/\btreble(?:\s+crochet)?\b/g, 'tr')
+        .replace(/\bmiss\b/g, 'sk')
+        .replace(/\b(fp|bp)?(trtr|dtr|htr|tr|dc|ss)(\s*[23]\s*tog)?\b/g, (m, pre, st, tog) => (pre || '') + UK_TO_US[st] + (tog || ''));
+    } else {
+      s = s.replace(/\bhalf[\s-]+double(?:\s+crochet)?\b/g, 'hdc')
+        .replace(/\bsingle\s+crochet\b/g, 'sc')
+        .replace(/\bdouble\s+treble(?:\s+crochet)?\b/g, 'dtr')
+        .replace(/\bdouble\s+crochet\b/g, 'dc')
+        .replace(/\b(?:treble|triple)(?:\s+crochet)?\b/g, 'tr');
+    }
+    s = s.replace(/\b(sc|hdc|dc|tr)\s*(2|3)\s*tog(?:ether)?\b/g, '$1$2tog')
+      .replace(/\bfront\s+post\s+(dc)\b/g, 'fp$1').replace(/\bback\s+post\s+(dc)\b/g, 'bp$1')
+      .replace(/\bchains?\b/g, 'ch')
+      .replace(/\bch[\s-]*(\d+)[\s-]*sp(?:ace)?s?\b/g, 'chsp$1').replace(/\bch[\s-]*sp(?:ace)?s?\b/g, 'chsp')
+      .replace(/\b(?:magic|adjustable)\s+(?:ring|loop|circle)\b|\bmr\b/g, 'ring')
+      .replace(/\b(?:in\s+|through\s+)?(?:the\s+)?back\s+loops?(?:\s+only)?\b/g, ' blo ')
+      .replace(/\b(?:in\s+|through\s+)?(?:the\s+)?front\s+loops?(?:\s+only)?\b/g, ' flo ')
+      .replace(/\binvisible\s+dec(?:rease)?\b|\binvdec\b|\bdecrease\b/g, 'dec')
+      .replace(/\bincrease\b/g, 'inc')
+      .replace(/\bskip(?:ping)?\b/g, 'sk')
+      .replace(/\bfasten\s+off\b|\bf\/o\b|\bfo\b/g, 'fo')
+      .replace(/\brepeat\b/g, 'rep').replace(/\binto\b/g, 'in').replace(/\bremaining\b/g, 'rem')
+      .replace(/\beach\s+of\s+(?:the\s+)?next\b|\bthe\s+next\b|\bfollowing\b/g, 'next')
+      .replace(/\bto\s+(?:the\s+)?last\s+(\d+)?\s*(?:sts?|ch)?\b/g, (m, n) => ` §last${n || 1} `)
+      .replace(/\bacross(?:\s+(?:the\s+)?row)?\b|\baround\b|\bto\s+(?:the\s+)?end(?:\s+of\s+(?:the\s+)?(?:row|rnd|round))?\b/g, ' §end ')
+      .replace(/\b((?:fp|bp)?(?:sc|hdc|dc|tr|dtr|slst))\b([^,;()]*?)\s+and\s+in\s+/g, '$1$2, $1 in ')
+      .replace(/\bthen\b/g, ',');
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  const BASIC = '(?:fp|bp)?(?:sc|hdc|dc|tr|dtr|slst)';
+
+  /** Where does a crochet stitch go? Returns {loc, len} or null. */
+  function parseCrochetLoc(rest) {
+    let m;
+    const tries = [
+      [/^\s*in\s+(\d+)(?:st|nd|rd|th)\s+ch\s+from\s+hook/, m => ({ kind: 'fromHook', n: +m[1] })],
+      [/^\s*(?:in\s+)?(?:blo\s+|flo\s+)?(?:of\s+)?(?:each|every|all)\s+(?:rem\s+)?(?:sts?|ch|sc|dc|hdc|tr)?\s*(?:§end|§last(\d+))?/, m => ({ kind: 'fill', last: m[1] ? +m[1] : 0 })],
+      [/^\s*(?:in\s+)?(?:blo\s+|flo\s+)?next\s*(\d+)?\s*(?:sts?|chs?|sc|dc|hdc)?/, m => ({ kind: 'next', n: m[1] ? +m[1] : 1 })],
+      [/^\s*in\s+(?:the\s+)?same\s*(?:st|sp|ch|place)?/, () => ({ kind: 'same', n: 0 })],
+      [/^\s*in\s+(?:the\s+)?ring/, () => ({ kind: 'ring', n: 0 })],
+      [/^\s*in\s+(?:next\s+)?chsp(\d+)?/, m => ({ kind: 'sp', n: m[1] ? +m[1] : 1, size: m[1] ? +m[1] : null })],
+      [/^\s*in\s+(?:the\s+)?(?:first|1st|last|top\s+of\s+(?:the\s+)?(?:turning\s+ch|tch|beg(?:inning)?\s+ch)[^,;]*)\s*(?:st|sc|ch|dc)?/, () => ({ kind: 'next', n: 1 })],
+      [/^\s*(?:§end|§last(\d+))/, m => ({ kind: 'fill', last: m[1] ? +m[1] : 0 })],
+    ];
+    for (const [re, fn] of tries) {
+      if ((m = rest.match(re))) return { loc: fn(m), len: m[0].length };
+    }
+    return null;
+  }
+
+  function parseCrochetOp(s) {
+    let m;
+    if ((m = s.match(/^turn\b/))) return { op: { type: 'st', id: 'turn', zero: true }, len: m[0].length };
+    if ((m = s.match(/^fo\b/))) return { op: { type: 'st', id: 'fo', zero: true }, len: m[0].length };
+    if ((m = s.match(/^(?:join\b[^,;]*|slst\b[^,;]*\bjoin\b[^,;]*|slst\s+(?:in|to)\s+(?:the\s+)?(?:first|1st|top|beg(?:inning)?)\b[^,;]*)/)))
+      return { op: { type: 'st', id: 'join', zero: true }, len: m[0].length };
+    if ((m = s.match(/^(?:make\s+(?:a\s+)?)?ring\b/))) return { op: { type: 'st', id: 'ring', zero: true }, len: m[0].length };
+    if ((m = s.match(/^ch\s*(\d+)?\s*(?:\((?:counts|cts)\s+as\s+(?:(?:the|a)\s+)?(?:first\s+|1st\s+)?([a-z0-9]+)[^)]*\)|\((?:does\s+not|doesn'?t|do\s+not|not|will\s+not)\s+count[^)]*\))?/))) {
+      return { op: { type: 'st', id: 'ch', n: m[1] ? +m[1] : 1, countsAs: m[2] || null, saidNoCount: /count/.test(m[0]) && !m[2] }, len: m[0].length };
+    }
+    if ((m = s.match(/^sk\s*(?:next\s*)?(\d+)?\s*(?:sts?|chs?|sc|dc)?/)))
+      return { op: { type: 'st', id: 'sk', n: m[1] ? +m[1] : 1 }, len: m[0].length };
+    if ((m = s.match(/^((?:sc|hdc|dc|tr)[23]tog|dec)\b(?:\s*(?:over\s+)?next\s*\d+\s*sts?)?/))) {
+      let len = m[0].length;
+      const id = m[1];
+      const mult = multiplier(s.slice(len));
+      len += mult.len;
+      let fill = null;
+      const loc = mult.len ? null : parseCrochetLoc(s.slice(len));
+      if (loc && loc.loc.kind === 'fill') { fill = { last: loc.loc.last }; len += loc.len; }
+      return { op: { type: 'st', id, n: mult.n, fill }, len };
+    }
+    if ((m = s.match(/^inc\b/))) {
+      let len = m[0].length;
+      const mult = multiplier(s.slice(len));
+      len += mult.len;
+      let n = mult.n, fill = null;
+      if (!mult.len) {
+        const loc = parseCrochetLoc(s.slice(len));
+        if (loc) {
+          len += loc.len;
+          if (loc.loc.kind === 'fill') fill = { last: loc.loc.last };
+          else if (loc.loc.kind === 'next') n = loc.loc.n;
+        } else {
+          const t = s.slice(len).match(/^\s*(\d+)/);
+          if (t) { n = +t[1]; len += t[0].length; }
+        }
+      }
+      return { op: { type: 'st', id: 'inc', n, fill }, len };
+    }
+    const re = new RegExp('^(\\d+)?\\s*(' + BASIC + ')\\b');
+    if ((m = s.match(re))) {
+      let len = m[0].length;
+      const lead = m[1] ? +m[1] : null;
+      const id = m[2];
+      const mods = [];
+      const grabMods = () => {
+        const t = s.slice(len).match(/^\s*(blo|flo)\b/);
+        if (t) { mods.push(t[1]); len += t[0].length; }
+      };
+      grabMods();
+      let loc = null;
+      const l = parseCrochetLoc(s.slice(len));
+      if (l) {
+        const mm = s.slice(len, len + l.len).match(/\b(blo|flo)\b/);
+        if (mm && !mods.includes(mm[1])) mods.push(mm[1]);
+        loc = l.loc; len += l.len;
+      }
+      grabMods();
+      let per = 1;
+      if (loc) {
+        per = lead || 1;
+      } else {
+        const t = s.slice(len).match(/^\s*(\d+)(?!\d|st|nd|rd|th)/);
+        let count = lead || 1;
+        if (t && !lead) { count = +t[1]; len += t[0].length; }
+        loc = { kind: 'next', n: count };
+      }
+      const mult = multiplier(s.slice(len));
+      len += mult.len;
+      if (mult.n > 1 && loc.kind === 'next') loc = { ...loc, n: loc.n * mult.n };
+      return { op: { type: 'st', id, per, loc, mods }, len };
+    }
+    return null;
+  }
+
+  function parseClusterLoc(rest) {
+    const m = rest.match(/^\s*(?:all\s+)?in\s+(?:the\s+)?(?:(next\s+(?:st|ch|sc|dc))|(same\s+st)|(ring)|(?:next\s+)?chsp(\d+)?|(\d+)(?:st|nd|rd|th)\s+ch\s+from\s+hook)/);
+    if (!m) return null;
+    let loc;
+    if (m[1]) loc = { kind: 'next', n: 1 };
+    else if (m[2]) loc = { kind: 'same', n: 0 };
+    else if (m[3]) loc = { kind: 'ring', n: 0 };
+    else if (m[5]) loc = { kind: 'fromHook', n: +m[5] };
+    else loc = { kind: 'sp', n: m[4] ? +m[4] : 1, size: m[4] ? +m[4] : null };
+    return { loc, len: m[0].length };
+  }
+
+  // ───────────────────────── shared instruction parser ─────────────────────────
+
+  function parseInstruction(text, craft, terms) {
+    const howto = [];
+    text = text.replace(/\b(bind\s+off|bo|cast\s+off)\s+(\d+)\s*(?:sts|stitches)?\s+using\s+(?:the\s+|an?\s+)?(.+?)\s+method\s+as\s+follows\s*:\s*(.+?)(?:\.(?=\s+[A-Z])|\.\s*$|$)/i,
+      (m, verb, n, method, how) => {
+        howto.push(`How to do the ${method.replace(/\s+(?:bind\s+off|bo)$/i, '')} bind off: ${how.trim()}.`);
+        return `BO ${n} sts (using ${method} method)`;
+      });
+    const norm = craft === 'crochet' ? normCrochet(text, terms) : normKnit(text);
+    const ops = parseSeq(convertStars(norm), craft);
+    ops.howto = howto;
+    return ops;
+  }
+
+  function parseSeq(s, craft) {
+    const out = [];
+    for (const part of splitTop(s)) out.push(...parseItem(part, craft));
+    return out;
+  }
+
+  function parseItem(str, craft) {
+    const ops = [];
+    let s = str.trim();
+    let guard = 0;
+    while (s && guard++ < 50) {
+      s = s.replace(/^(?:§rep\s*)?(?:,\s*)?/, '').replace(/^rep(?:eat)?\s+(?=[(\[])/, '').trim();
+      if (!s) break;
+      if (s[0] === '(' || s[0] === '[') {
+        const close = matchClose(s, 0);
+        if (close < 0) { ops.push({ type: 'unknown', text: s }); break; }
+        const inner = s.slice(1, close);
+        let rest = s.slice(close + 1);
+        const starred = /^\s*§rep/.test(rest);
+        if (craft === 'crochet') {
+          const cl = parseClusterLoc(rest);
+          if (cl) {
+            ops.push({ type: 'group', items: parseSeq(inner, craft), rep: { mode: 'times', n: 1 }, cluster: cl.loc });
+            s = rest.slice(cl.len).trim();
+            continue;
+          }
+        }
+        // A group that is really a note, e.g. "(counts as dc)" or "(RS)".
+        if (/^(?:counts?|does|rs|ws|right|wrong)\b/.test(inner.trim())) { s = rest.trim(); continue; }
+        const ck = inner.match(/^\s*=?\s*(\d+)\s*sts?\s+(?:rem\w*|left|are\s+left)\s+on\s+(?:the\s+)?(right[- ]hand|spare|main|left[- ]hand)/);
+        if (ck) {
+          ops.push({ type: 'ncheck', n: +ck[1], where: /spare/.test(ck[2]) ? 'spare' : /right/.test(ck[2]) ? 'rh' : 'main', text: inner.replace(/^\s*=\s*/, '') });
+          s = rest.trim();
+          continue;
+        }
+        const innerOps = parseSeq(inner, craft);
+        // Brackets with no stitches in them, e.g. "(garter border)", are a remark.
+        if (!starred && innerOps.every(o => o.type === 'unknown')) {
+          ops.push({ type: 'remark', text: inner.replace(/§end/g, 'to end').replace(/§last(\d+)/g, 'to last $1').replace(/\brep\b/g, 'repeat').replace(/\s+,/g, ',').trim() });
+          s = rest.trim();
+          continue;
+        }
+        const spec = parseRepSpec(rest, starred);
+        while (innerOps.length > 1 && innerOps[innerOps.length - 1].type === 'remark') ops.push(innerOps.pop());
+        ops.push({ type: 'group', items: innerOps, rep: spec.rep });
+        s = rest.slice(spec.len).trim();
+        continue;
+      }
+      const r = craft === 'crochet' ? parseCrochetOp(s) : parseKnitOp(s);
+      if (!r) {
+        // Skip harmless filler words.
+        const filler = s.match(/^(?:sts?|row|rnd|round|in|of|to|work|as\s+follows:?)\b\s*/);
+        if (filler) { s = s.slice(filler[0].length); continue; }
+        ops.push({ type: 'unknown', text: s.trim() });
+        break;
+      }
+      ops.push(r.op);
+      s = s.slice(r.len).trim();
+    }
+    return ops;
+  }
+
+  // ───────────────────────── reading the whole pattern ─────────────────────────
+
+  // ── sizes: "48 (48, 54, 54, 60, 60)" means size 1 uses 48, size 3 uses 54… ──
+  const SIZE_SRC = '(\\d+(?:\\.\\d+)?)\\s*[(\\[]\\s*((?:\\d+(?:\\.\\d+)?|-|–)(?:\\s*,\\s*(?:\\d+(?:\\.\\d+)?|-|–))+)\\s*[)\\]]';
+
+  function detectSizes(text) {
+    const counts = {};
+    const re = new RegExp(SIZE_SRC, 'g');
+    let m;
+    while ((m = re.exec(text))) {
+      const n = m[2].split(',').length + 1;
+      counts[n] = (counts[n] || 0) + 1;
+    }
+    const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+    if (!best) return null;
+    const count = +best[0];
+    let labels = null;
+    const lm = text.match(/^\s*(?:finished\s+)?sizes?\s*:?\s*([^\n]+)$/im);
+    if (lm) {
+      const parts = lm[1].replace(/[()\[\]]/g, ',').split(/\s*,\s*|\s+\/\s+/).map(s => s.trim()).filter(Boolean);
+      if (parts.length === count) labels = parts;
+    }
+    return { count, labels };
+  }
+
+  function applySize(text, idx, count) {
+    return text.replace(new RegExp(SIZE_SRC, 'g'), (all, first, rest) => {
+      const vals = [first, ...rest.split(/\s*,\s*/)];
+      if (vals.length !== count) return all;
+      const v = vals[Math.min(idx, vals.length - 1)];
+      return /^\d/.test(v) ? v : '0';
+    });
+  }
+
+  // ── junk: chart numbers, chart keys, page furniture ──
+  function junkKind(l, craft) {
+    if (/^[\s\d→←↑↓<>\-–—|.]+$/.test(l)) return 'chart numbers';
+    if (/^(?:page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\|\s*page\b|©|copyright\b|all\s+rights\s+reserved|www\.|https?:\/\/)/i.test(l)) return 'page clutter';
+    if (l.length < 40 && /\bon\s+(?:rs|ws|right\s+side|wrong\s+side)\b/i.test(l) && !/:/.test(l)) return 'chart key';
+    if (/^(?:no\s+stitch|pattern\s+repeat|repeat|key|legend|chart\s+key|stitch\s+key|rs|ws)$/i.test(l)) return 'chart key';
+    // A stitch name sitting alone on a line, outside any row, is a chart key entry.
+    if (l.length <= 20 && !/[.:]$/.test(l) && /^[a-z0-9 ,&\/-]+$/i.test(l)) {
+      const ops = parseInstruction(l, craft, 'us');
+      if (ops.length && ops.length <= 3 && ops.every(o => o.type === 'st')) return 'chart key';
+    }
+    return null;
+  }
+
+  function isHeadingLine(l) {
+    if (parseHeader(l)) return false;
+    const core = l.replace(/\([^)]*\)/g, '').replace(/[:\s]+$/, '').trim();
+    const words = core.replace(/\b\d+x\d+\b/gi, '').trim();   // "1x1 RIB" is still all caps
+    return core.length > 0 && core.length <= 70 && /[A-Z]{2}/.test(words) && words === words.toUpperCase()
+      && (!/^\d/.test(core) || /^\d+x\d+\b/i.test(core));
+  }
+
+  /** Clean pasted text into logical lines: re-join PDF line wraps, drop chart/page junk. */
+  function prepareLines(text, craft) {
+    const raw = text.replace(/\r/g, '').split('\n')
+      .map(l => l.replace(/^[\s●•▪◦■□►➢✓✔]+/, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+    // Diagram labels ("Fold", "3 needle BO") are short lines that sit among other junk.
+    const junk = raw.map(l => !!junkKind(l, craft));
+    const labelish = l => l.length <= 20 && !/[.:;,]$/.test(l) && l.split(' ').length <= 3 && !parseHeader(l) && !isHeadingLine(l + ' X');
+    for (let changed = true; changed;) {
+      changed = false;
+      raw.forEach((l, i) => {
+        if (!junk[i] && labelish(l) && (junk[i - 1] || junk[i + 1])) { junk[i] = true; changed = true; }
+      });
+    }
+    const terminal = l => /[.!?:]["”')\]]?$/.test(l);
+    const lines = [], skipped = [];
+    for (let i = 0; i < raw.length; i++) {
+      let l = raw[i];
+      if (junk[i]) { skipped.push(l); continue; }
+      while (i + 1 < raw.length && !terminal(l) && !isHeadingLine(l)) {
+        // Diagram labels can land mid-sentence ("fold your / PM / 3 needle BO / work with RS…"):
+        // skip over them when the sentence clearly carries on after.
+        if (junk[i + 1]) {
+          let j = i + 1;
+          while (j < raw.length && junk[j]) j++;
+          if (j >= raw.length || !/^[a-z(]/.test(raw[j])) break;
+          for (let k = i + 1; k < j; k++) skipped.push(raw[k]);
+          i = j - 1;
+        }
+        const next = raw[i + 1];
+        if (parseHeader(next) || (isHeadingLine(next) && !/^[A-Z]+\.?$/.test(next))) break;
+        const wrapped = l.length >= 50 || /[,;\-–(]$/.test(l) || (/^[a-z]/.test(next) && !junkKind(next, craft));
+        if (!wrapped) break;
+        l = /[a-z]-$/.test(l) ? l.slice(0, -1) + next : l + ' ' + next;
+        i++;
+      }
+      // One line can hold several rows: "...k2. Row 2: ..."
+      const parts = l.split(/(?<=[.)\]]\s*)(?=(?:rows?|rnds?|rounds?|r)\s*\d+[^:]{0,40}:)/i);
+      lines.push(...parts.map(p => p.trim()).filter(Boolean));
+    }
+    return { lines, skipped };
+  }
+
+  function normFilter(s) {
+    s = s.toLowerCase();
+    if (/^ws|wrong/.test(s)) return 'WS';
+    if (/^rs|right/.test(s)) return 'RS';
+    if (/even/.test(s)) return 'even';
+    if (/odd/.test(s)) return 'odd';
+    return null;
+  }
+
+  function sideFrom(s) {
+    if (!s) return null;
+    if (/\b(ws|wrong\s+side)\b/i.test(s)) return 'WS';
+    if (/\b(rs|right\s+side)\b/i.test(s)) return 'RS';
+    return null;
+  }
+
+  function parseNums(head) {
+    const nums = new Set();
+    const re = /(\d+)\s*(?:-|–|—|to|through|thru)\s*(\d+)|(\d+)/g;
+    let m;
+    while ((m = re.exec(head))) {
+      if (m[3]) nums.add(+m[3]);
+      else for (let i = +m[1]; i <= +m[2]; i++) nums.add(i);
+    }
+    return [...nums].sort((a, b) => a - b);
+  }
+
+  function stripExpected(body) {
+    const res = [
+      /[\s,.;:]*[(\[]\s*=?\s*(\d+)\s*(?:sts?|stitches|sc|hdc|dc|tr|st)?(?:\s*(?:total|in\s+total|on\s+(?:the\s+)?needles?|rem(?:ain)?(?:ing)?))?\s*[)\]]\.?\s*$/i,
+      /\s*[-–—:]\s*(\d+)\s*(?:sts?|stitches|sc|hdc|dc)?\s*(?:rem(?:ain)?(?:ing)?|total|on\s+(?:the\s+)?needles?)?\.?\s*$/i,
+      /[\s,.;]+(\d+)\s*(?:sts?|stitches)\s*(?:rem(?:ain)?(?:ing)?|on\s+(?:the\s+)?needles?)\.?\s*$/i,
+    ];
+    for (const re of res) {
+      const m = body.match(re);
+      if (m) return { body: body.slice(0, m.index).trim(), expected: +m[1] };
+    }
+    return { body: body.trim(), expected: null };
+  }
+
+  function parseHeader(line) {
+    let m;
+    m = line.match(/^(?:(?:on\s+)?(?:all|every)\s+(?:following\s+)?)?(rs|ws|right[- ]side|wrong[- ]side|even(?:[- ]numbered)?|odd(?:[- ]numbered)?)\s+(rows?|rnds?|rounds?)\s*(\([^)]*\))?\s*[:\-–—]\s*(.*)$/i);
+    if (m) return { kind: 'default', filter: normFilter(m[1]), side: sideFrom(m[3]) || (/^(rs|ws|right|wrong)/i.test(m[1]) ? normFilter(m[1]) : null), round: /^r(?:n|ou)/i.test(m[2]), body: m[4] };
+
+    m = line.match(/^(next|foll(?:owing)?|dec(?:rease)?|inc(?:rease)?|set-?\s?up)\s+(?:(\d+|two|three|four|five|six|seven|eight|nine|ten)\s+)?(rows?|rnds?|rounds?)\s*((?:\([^)]*\)\s*){0,3})\s*[:.\-–—]\s*(.*)$/i);
+    if (m) {
+      const parens = m[4] || '';
+      const setup = /^set/i.test(m[1]);
+      const flat = /back\s+and\s+forth|\bflat\b/i.test(parens), round = /\bin\s+(?:the\s+)?(?:round|rnd)s?\b/i.test(parens);
+      return { kind: 'next', count: toNum(m[2]) || 1, round: round ? true : flat ? false : /^r(?:n|ou)/i.test(m[3]), side: sideFrom(parens), body: m[5],
+        label: setup ? 'Set-up' : undefined, note: (parens.match(/\(([^)]*\b(?:begin|start|now|change|switch)\b[^)]*)\)/i) || [])[1] || null };
+    }
+    // "BIND OFF (WS): …" / "CAST OFF: …" written as its own row
+    m = line.match(/^(bind\s+off|cast\s+off|bo)\s*(\((?:rs|ws|right\s+side|wrong\s+side)\))?\s*:\s*(.{6,})$/i);
+    if (m) return { kind: 'next', count: 1, round: null, side: sideFrom(m[2] || ''), body: m[3], label: 'Bind off' };
+
+    // "Knit 6 rows." / "Work 4 rows even." / "Purl 1 rnd."
+    m = line.match(/^(knit|purl|work)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:more\s+)?(rows?|rnds?|rounds?)(\s+(?:even|in\s+(?:patt(?:ern)?|rib(?:bing)?)(?:\s+as\s+(?:established|set))?|as\s+established))?\s*(?:\(([^)]*)\))?\s*\.?\s*(.*)$/i);
+    if (m) {
+      const verb = m[1].toLowerCase();
+      const body = verb === 'work' ? 'work as established' : verb;
+      return { kind: 'next', count: toNum(m[2]), round: /^r(?:n|ou)/i.test(m[3]), side: sideFrom(m[5]), body, after: m[6] || null, label: 'Plain' };
+    }
+
+    let prefix = null;
+    const pm = line.match(/^(set[- ]?up|foundation|prep(?:aration)?)\s+(?=(?:rows?|rnds?|rounds?)\s*\d)/i);
+    if (pm) { prefix = /^f/i.test(pm[1]) ? 'Foundation' : /^p/i.test(pm[1]) ? 'Prep' : 'Set-up'; line = line.slice(pm[0].length); }
+    m = line.match(/^(rows?|rnds?|rounds?|r)\s*(\d[^:]*?)\s*:\s*(.*)$/i);
+    if (!m) m = line.match(/^(rows?|rnds?|rounds?)\s*(\d+(?:\s*[-–—]\s*\d+)?\s*(?:\((?:rs|ws)\))?)\s*[.\-–—]\s+(.*)$/i);
+    if (!m) return null;
+    let head = m[2];
+    let body = m[3];
+    const round = /^r(?:n|ou)/i.test(m[1]);
+    let side = null;
+    const sp = head.match(/\((rs|ws|right\s+side|wrong\s+side)\)/i);
+    if (sp) { side = sideFrom(sp[1]); head = head.replace(sp[0], ' '); }
+    const bs = body.match(/^\s*\((rs|ws|right\s+side|wrong\s+side)\)\s*:?\s*/i);
+    if (bs) { side = side || sideFrom(bs[1]); body = body.slice(bs[0].length); }
+
+    let alsoDefault = null;
+    const ad = head.match(/\s*(?:and|&)\s+(?:all|every)\s+(?:following\s+|other\s+)?(rs|ws|even|odd|wrong\s+side|right\s+side)(?:[- ]numbered)?\s*(?:rows?|rnds?|rounds?)?/i);
+    if (ad) { alsoDefault = normFilter(ad[1]); head = head.replace(ad[0], ' '); }
+
+    let rangeFilter = null;
+    const rf = head.match(/\(?\s*(?:all\s+)?(even|odd|ws|rs)(?:[- ]numbered)?\s*(?:rows?|rnds?)?\s*(?:only)?\s*\)?/i);
+    if (rf) { rangeFilter = normFilter(rf[1]); head = head.replace(rf[0], ' '); }
+
+    if (!/\d/.test(head) || /[a-z]{3,}/i.test(head.replace(/\b(and|to|through|thru)\b/gi, ''))) return null;
+    const nums = parseNums(head);
+    if (!nums.length) return null;
+    return { kind: 'row', nums, side, round, body, alsoDefault, rangeFilter, prefix };
+  }
+
+  function parseRepeatLine(line) {
+    const m = line.match(new RegExp(
+      '^(?:then\\s+)?(rep(?:eat)?|work)\\s+(?:(?:the\\s+)?(?:last|these|previous|prev\\.?)\\s+' + NUMW +
+      '\\s+(?:rows?|rnds?|rounds?)|(?:rows?|rnds?|rounds?)\\s+(\\d+)\\s*(?:(?:-|–|—|to|through|thru|and|&)\\s*(\\d+))?)\\s*(.*)$', 'i'));
+    if (!m) return null;
+    const verb = /^rep/i.test(m[1]) ? 'rep' : 'work';
+    const last = toNum(m[2]);
+    const a = m[3] ? +m[3] : null;
+    const b = m[4] ? +m[4] : a;
+    const restOrig = m[5].trim().replace(/^[,;:]\s*/, '').replace(/\.$/, '');
+    let rest = restOrig.toLowerCase()
+      .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/g, w => WORDNUM[w]);
+    let spec = null, mm;
+    if ((mm = rest.match(/^(?:for\s+)?(?:a\s+total\s+of\s+)?(\d+)\s*times\s*(?:in\s+all|total|in\s+total)|^(?:for\s+)?a\s+total\s+of\s+(\d+)\s*times/)))
+      spec = { mode: 'total', n: +(mm[1] || mm[2]) };
+    else if ((mm = rest.match(/^(\d+)\s*(?:more\s+times|times\s+more)|^(once|twice|thrice)\s+more/)))
+      spec = { mode: 'more', n: mm[1] ? +mm[1] : WORDNUM[mm[2]] };
+    else if ((mm = rest.match(/^(\d+)\s*times|^(once|twice|thrice)$/)))
+      spec = verb === 'work' ? { mode: 'total', n: mm[1] ? +mm[1] : WORDNUM[mm[2]] }
+                             : { mode: 'more', n: mm[1] ? +mm[1] : WORDNUM[mm[2]], ambiguous: true };
+    else if (!rest) spec = verb === 'rep' ? { mode: 'more', n: 1 } : { mode: 'total', n: 1 };
+    else spec = { mode: 'until', text: restOrig };
+    return { last, a, b, spec, raw: line };
+  }
+
+  function parseCastOn(line, craft) {
+    let m;
+    if ((m = line.match(/\bpick(?:ed)?\s*up\s+(?:and\s+knit\s+|&\s*k\s+)?(\d+)\s*(?:sts|stitches)?/i)))
+      return { n: +m[1], pickup: true };
+    if ((m = line.match(/^(?:.*?\b)?(?:co|cast\s+on|caston)\s+(\d+)\s*(?:sts?|stitches)?/i)) && !/^(?:rows?|rnds?)\s*\d/i.test(line))
+      return { n: +m[1] };
+    if ((m = line.match(/^(?:foundation(?:\s+(?:ch|chain|row))?\s*:?\s*)?(?:ch|chain)\s+(\d+)\s*\.?\s*(?:\(.*\))?\.?$/i)))
+      return { n: +m[1], foundation: true };
+    if (/^(?:make|start\s+with|begin\s+with|form|with\s+[^,]+,\s*make)\s+(?:a\s+)?(?:magic|adjustable)\s+(?:ring|loop)\.?$/i.test(line))
+      return { n: 0, ring: true };
+    return null;
+  }
+
+  function detectCraft(text) {
+    const t = text.toLowerCase();
+    const cro = (t.match(/\b(sc|hdc|dc|ch|sl st|inc|dec|magic ring|single crochet|double crochet|ch-sp|sc2tog|htr|treble)\b/g) || []).length;
+    const knit = (t.match(/\b(k\d*|p\d*|k2tog|ssk|yo|purl|knit|kfb|m1[lrp]?|wyif|wyib|cast on|co)\b/g) || []).length;
+    return cro > knit ? 'crochet' : 'knit';
+  }
+
+  function detectTerms(text) {
+    const t = text.toLowerCase();
+    if (/\b(htr|ss|miss|tension)\b/.test(t) && !/\b(sc|hdc)\b/.test(t)) return 'uk';
+    if (/\buk\s+terms\b/.test(t)) return 'uk';
+    return 'us';
+  }
+
+  // "specified chart pattern" in a row template = drop the chart row in here.
+  const PLACEHOLDER_RE = /\b(?:the\s+)?specified\s+(?:chart|stitch)(?:\s+(?:pattern|patt))?\b|\b(?:the\s+)?(?:chart|stitch)\s+pattern\s+as\s+specified\b/i;
+
+  /** "work Chart A until you have completed 11 vertical repeats" */
+  function parseDirective(line) {
+    const m = line.match(/\bwork\s+(?:(?:rows?|rnds?)\s+(\d+)\s*(?:-|–|—|to|through)\s*(\d+)\s+of\s+)?(?:the\s+)?(chart\s+[a-z0-9]+|[a-z][a-z ]{0,24}?\s(?:pattern|patt|stitch))\b([^.]*)/i);
+    if (!m) return null;
+    const name = m[3].trim().toLowerCase();
+    if (/^(?:in|even|as|from|the)\b/.test(name)) return null;
+    const tail = m[4];
+    let times = null, rows = null, mm;
+    if ((mm = tail.match(/(\d+)\s+(?:(?:vertical|full|pattern|patt|more|complete)\s+)*(?:repeats?|reps?|times)/i))) times = +mm[1];
+    else if ((mm = tail.match(/(?:for|a\s+total\s+of)\s+(\d+)\s+(?:rows?|rnds?|rounds?)/i))) rows = +mm[1];
+    else if (/\bonce\b/i.test(tail)) times = 1;
+    else if (/\btwice\b/i.test(tail)) times = 2;
+    const tm = line.match(/\busing\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 ]+?)\s*(?:\(|,|$)/);
+    return {
+      name, a: m[1] ? +m[1] : null, b: m[2] ? +m[2] : null, times, rows,
+      template: tm ? tm[1].trim().toLowerCase() : null,
+      until: times == null && rows == null ? (tail.match(/\buntil\b.*$/i) || [null])[0] : null,
+      raw: line,
+    };
+  }
+
+  /** "LEFT SLEEVE: Carefully unravel…, BO 47 sts, PM, k to end." — a written-out step with stitches in it. */
+  function parseStep(line, craft) {
+    const m = line.match(/^([A-Z][A-Za-z0-9 '&\/-]{1,40}?)\s*:\s*(?=[A-Za-z(\[])(.{10,})$/);
+    if (!m || parseHeader(line) || /^(?:note|notes|tip|gauge|tension|materials|size|sizes|yarn|needles?)\b/i.test(m[1])) return null;
+    const ops = parseInstruction(m[2], craft, 'us');
+    const stitchy = ops.filter(o => o.type === 'st' || o.type === 'group' || o.type === 'estab').length;
+    const checks = ops.filter(o => o.type === 'ncheck').length;
+    if (stitchy < 2 && !(stitchy >= 1 && checks >= 1) && !(stitchy >= 1 && /^(?:step|part|stage)\b/i.test(m[1]))) return null;
+    const label = m[1].trim();
+    return { label: label === label.toUpperCase() ? label[0] + label.slice(1).toLowerCase() : label, body: m[2] };
+  }
+
+  function parseCheck(line) {
+    const m = line.match(/\b(?:you\s+(?:should\s+)?(?:now\s+)?have|there\s+(?:are|should\s+be)|this\s+gives|leaving)\s+(\d+)\s+(?:sts|stitches)\b(?!\s+(?:left\s+)?(?:before|after|between|on\s+(?:the\s+)?(?:spare|right|left)))/i);
+    return m ? +m[1] : null;
+  }
+
+  function sectionKey(name) {
+    return (name || '').replace(/\([^)]*\)/g, '').replace(/[:.]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  /** Lines → ordered program of rows, notes, repeats. */
+  function buildProgram(lines, craft) {
+    // Pass 1: classify lines into sections. A heading starts a section; so does
+    // row numbering starting over.
+    const sections = [];
+    let sec = null;
+    const newSection = (name) => {
+      sec = { name, key: sectionKey(name), items: [], table: {}, defaults: [], maxNum: 0, firstNum: null, prev: sec };
+      sections.push(sec);
+    };
+    newSection(null);
+    const directives = [];
+
+    for (let li = 0; li < lines.length; li++) {
+      let line = lines[li];
+      // "LEFT SLEEVE:" alone on a line, with its instructions on the next one.
+      if (/^[A-Z][A-Za-z0-9 '&\/-]{1,40}:$/.test(line) && li + 1 < lines.length && !parseHeader(lines[li + 1])
+          && parseStep(line + ' ' + lines[li + 1], craft)) {
+        line = line + ' ' + lines[++li];
+      }
+      const rep = parseRepeatLine(line);
+      if (rep) { sec.items.push({ type: 'repeat', ...rep }); continue; }
+      const h = parseHeader(line);
+      if (h && h.kind === 'default') {
+        sec.defaults.push({ filter: h.filter, side: h.side, body: h.body, round: h.round, raw: line });
+        continue;
+      }
+      if (h && h.kind === 'next') { sec.items.push({ type: 'next', ...h, raw: line }); continue; }
+      if (h && h.kind === 'row') {
+        if (sec.table[h.nums[0]] && h.nums[0] <= sec.maxNum) newSection(null);
+        const nums = h.nums;
+        const def = { body: h.body, side: h.side, round: h.round, prefix: h.prefix, raw: line };
+        const copy = h.body.match(/^(?:rep(?:eat)?|work(?:\s+as)?|same\s+as|as)\s+(?:for\s+)?(?:rows?|rnds?|rounds?)\s+(\d+)(?:\s*(?:-|–|—|to|through|thru|and|&)\s*(\d+))?\.?\s*$/i);
+        if (copy) def.copy = { a: +copy[1], b: copy[2] ? +copy[2] : +copy[1], start: nums[0] };
+        if (h.rangeFilter) def.rangeFilter = h.rangeFilter;
+        for (const n of nums) sec.table[n] = def;
+        if (h.alsoDefault) sec.defaults.push({ filter: h.alsoDefault, body: h.body, round: h.round, raw: line });
+        if (sec.firstNum == null) sec.firstNum = nums[0];
+        sec.maxNum = Math.max(sec.maxNum, nums[nums.length - 1]);
+        sec.items.push({ type: 'rowdef', nums, def });
+        continue;
+      }
+      const step = parseStep(line, craft);
+      if (step) { sec.items.push({ type: 'step', ...step, raw: line }); continue; }
+      const co = parseCastOn(line, craft);
+      if (co) { sec.items.push({ type: 'castOn', ...co, raw: line }); continue; }
+      if (isHeadingLine(line) || (line.length < 40 && /:$/.test(line))) {
+        newSection(line.replace(/:$/, ''));
+        sec.items.push({ type: 'heading', text: line.replace(/:$/, '') });
+        continue;
+      }
+      const dir = parseDirective(line);
+      if (dir) {
+        const it = { type: 'directive', ...dir }; directives.push(it); sec.items.push(it);
+        if (/\bremove\s+(?:all\s+)?(?:the\s+)?markers?\b/i.test(line)) sec.items.push({ type: 'clearMarkers' });
+        continue;
+      }
+      const check = parseCheck(line);
+      sec.items.push({ type: 'note', text: line });
+      if (/\bremove\s+(?:all\s+)?(?:the\s+)?markers?\b/i.test(line)) sec.items.push({ type: 'clearMarkers' });
+      if (check != null) sec.items.push({ type: 'check', n: check, text: line });
+    }
+
+    // Which sections are definitions (charts, stitch patterns, row templates)
+    // rather than things to work in place?
+    const findSection = key => key && sections.find(s => s.key && (s.key === key || s.key.startsWith(key + ' ') || s.key.startsWith(key)));
+    for (const s of sections) {
+      s.isTemplate = [...Object.values(s.table), ...s.defaults].some(d => PLACEHOLDER_RE.test(d.body));
+    }
+    for (const d of directives) {
+      d.chartSec = findSection(d.name);
+      d.tmplSec = (d.template && findSection(d.template)) || sections.find(s => s.isTemplate) || null;
+      if (d.chartSec) d.chartSec.isDefinition = true;
+      if (d.tmplSec) d.tmplSec.isDefinition = true;
+    }
+    sections.forEach(s => { if (s.isTemplate) s.isDefinition = true; });
+    // "work Chart A to marker" inside a row: Chart A is a reference too, not rows to work in place.
+    const bodies = sections.flatMap(s => [...Object.values(s.table), ...s.defaults].map(d => d.body)
+      .concat(s.items.filter(it => it.type === 'next').map(it => it.body)));
+    for (const b of bodies) for (const m of b.matchAll(/(?<!\bof\s)\bchart\s+([a-z])\b/gi)) {
+      const cs = sections.find(s => s.key === 'chart ' + m[1].toLowerCase());
+      if (cs && !Object.values(cs.table).some(d => d.body === b)) cs.isDefinition = true;
+    }
+
+    const makeLookup = (s) => {
+      const lookup = (n, seen = new Set()) => {
+        let d = s.table[n];
+        if (d && d.rangeFilter && !matchesFilter(d.rangeFilter, n, s)) d = null;
+        if (d && d.copy) {
+          if (seen.has(n)) return null;
+          seen.add(n);
+          const span = d.copy.b - d.copy.a + 1;
+          const ref = d.copy.a + ((n - d.copy.start) % span + span) % span;
+          const base = lookup(ref, seen);
+          return base ? { ...base, side: d.side || base.side, copiedFrom: ref } : null;
+        }
+        if (d) return d;
+        const df = s.defaults.find(x => matchesFilter(x.filter, n, s));
+        if (df) return { body: df.body, side: df.side, round: df.round, raw: df.raw, fromDefault: true };
+        // A section that continues numbering from an earlier one inherits its rules.
+        if (s.prev && s.firstNum != null && s.firstNum > 1 && !s.defaults.length) {
+          const pd = s.prev.defaults.find(x => matchesFilter(x.filter, n, s.prev));
+          if (pd) return { body: pd.body, side: pd.side, round: pd.round, raw: pd.raw, fromDefault: true };
+        }
+        return null;
+      };
+      return lookup;
+    };
+
+    // Pass 2: generate the ordered list of rows to work.
+    const program = [];
+    for (const s of sections) {
+      if (s.isDefinition && /from the chart editor/i.test(s.name || '')) continue;
+      if (s.isDefinition) {
+        s.items.filter(it => it.type === 'heading' || it.type === 'note').forEach(it => program.push(it));
+        const used = directives.some(d => d.chartSec === s || d.tmplSec === s);
+        program.push({ type: 'note', text: used
+          ? 'This part of the pattern is used by the instructions above, so its rows are already written out there.'
+          : 'This looks like a pattern to use elsewhere, so its rows aren\'t written out here on their own.', reference: true });
+        continue;
+      }
+      let last = 0;
+      const lookup = makeLookup(s);
+      const emit = (n, repeat) => {
+        const d = lookup(n);
+        if (!d) { program.push({ type: 'missing', num: n }); return; }
+        program.push({ type: 'row', num: n, body: d.body, side: d.side || null, round: d.round, prefix: d.prefix, copiedFrom: d.copiedFrom, repeat });
+      };
+      const fillTo = (n) => {
+        if (last > 0 && n - 1 > last) {
+          const gap = [];
+          for (let i = last + 1; i < n; i++) gap.push(i);
+          if (gap.every(i => lookup(i))) gap.forEach(i => emit(i));
+          else program.push({ type: 'missing', num: gap[0], to: gap[gap.length - 1] });
+        }
+      };
+      for (const it of s.items) {
+        if (it.type === 'rowdef') {
+          for (const n of it.nums) {
+            if (it.def.rangeFilter && !matchesFilter(it.def.rangeFilter, n, s)) continue;
+            if (n <= last) continue;
+            fillTo(n);
+            emit(n);
+            last = n;
+          }
+        } else if (it.type === 'repeat') {
+          let a = it.a, b = it.b;
+          if (it.last) { b = last; a = last - it.last + 1; }
+          if (a == null || a < 1) { program.push({ type: 'note', text: it.raw }); continue; }
+          if (b > last) { for (let i = last + 1; i <= b; i++) emit(i); last = b; }
+          const sp = it.spec;
+          if (sp.mode === 'until') {
+            program.push({ type: 'until', a, b, text: sp.text, raw: it.raw, round: lookup(a)?.round });
+            continue;
+          }
+          const extra = sp.mode === 'more' ? sp.n : sp.n - 1;
+          const total = extra + 1;
+          if (sp.ambiguous) program.push({ type: 'assume', text: `"${it.raw.trim()}": I read this as ${sp.n} more time${sp.n === 1 ? '' : 's'} after the first (${total} times in all). If your pattern means ${sp.n} times in all, there should be ${sp.n - 1 > 0 ? sp.n - 1 : 'no'} extra repeat${sp.n - 1 === 1 ? '' : 's'}.` });
+          for (let k = 0; k < extra; k++)
+            for (let i = a; i <= b; i++) emit(i, { a, b, iter: k + 2, total });
+        } else if (it.type === 'next') {
+          if (it.note) program.push({ type: 'note', text: it.note.replace(/^./, c => c.toUpperCase()) + '.' });
+          for (let k = 0; k < it.count; k++)
+            program.push({ type: 'row', num: null, label: it.label === 'Set-up' ? (it.round ? 'Set-up rnd' : 'Set-up row') : it.label === 'Bind off' ? 'Bind off' : 'Next', body: it.body, side: k === 0 ? it.side : null, round: it.round,
+              of: it.count > 1 ? { i: k + 1, n: it.count } : null });
+          if (it.after) program.push({ type: 'note', text: it.after });
+        } else if (it.type === 'directive') {
+          expandDirective(it, program, makeLookup);
+        } else if (it.type === 'step') {
+          program.push({ type: 'row', num: null, label: it.label, body: it.body, step: true });
+        } else {
+          program.push(it);
+        }
+      }
+    }
+    // Charts written out in the text, and how many rows each has.
+    program.charts = {};
+    for (const s of sections) {
+      const cm = (s.key || '').match(/^chart\s+([a-z])$/);
+      if (!cm || !s.maxNum) continue;
+      const lk = makeLookup(s);
+      program.charts[cm[1].toUpperCase()] = { height: lk(s.maxNum + 1) ? s.maxNum + 1 : s.maxNum, row: n => lk(n)?.body || null };
+    }
+    program.templates = sections.filter(s => s.isTemplate && s.key).map(s => ({ key: s.key, lookup: makeLookup(s) }));
+    return program;
+  }
+
+  /** Write out "work Chart A N times", wrapping each chart row in its row template. */
+  function expandDirective(d, program, makeLookup) {
+    program.push({ type: 'note', text: d.raw, directive: true });
+    if (!d.chartSec) {
+      program.push({ type: 'warnNote', text: `I couldn't find "${d.name}" in the pattern, so I couldn't write these rows out.` });
+      return;
+    }
+    const chart = makeLookup(d.chartSec);
+    const tmpl = d.tmplSec ? makeLookup(d.tmplSec) : null;
+    let a = d.a || 1, b = d.b;
+    if (b == null) {
+      b = d.chartSec.maxNum;
+      if (chart(b + 1)) b += 1;          // e.g. "Row 7" is the last written row but "all even rows" covers Row 8
+    }
+    const height = b - a + 1;
+    let reps = d.times || (d.rows ? Math.ceil(d.rows / height) : 1);
+    const label = d.chartSec.name ? d.chartSec.name.replace(/\([^)]*\)/g, '').trim() : 'Pattern';
+    const pretty = label.toUpperCase() === label ? label.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : label;
+    let emitted = 0;
+    for (let k = 1; k <= reps; k++) {
+      for (let r = a; r <= b; r++) {
+        if (d.rows && emitted >= d.rows) break;
+        const c = chart(r);
+        if (!c) { program.push({ type: 'missing', num: r }); continue; }
+        const t = tmpl ? tmpl(r) : null;
+        const row = { type: 'row', num: null, label: `${pretty} row ${r}`, round: (t || c).round, repeat: { iter: k, total: reps, label: pretty } };
+        const cm = d.name.match(/^chart\s+([a-z])$/);
+        if (cm) row.chartAt = { chart: cm[1].toUpperCase(), row: r };
+        if (t && PLACEHOLDER_RE.test(t.body)) {
+          row.body = t.body.replace(PLACEHOLDER_RE, ' §sub ');
+          row.sub = c.body;
+          row.side = t.side || c.side || null;
+        } else {
+          row.body = c.body;
+          row.side = c.side || null;
+        }
+        program.push(row);
+        emitted++;
+      }
+    }
+    if (d.until) program.push({ type: 'note', text: `Keep repeating these ${height} rows ${d.until.replace(/\.$/, '')}.` });
+  }
+
+  function matchesFilter(filter, n, sec) {
+    if (filter === 'even') return n % 2 === 0;
+    if (filter === 'odd') return n % 2 === 1;
+    // RS/WS: decided by parity from Row 1's side (resolved later); assume Row 1 = RS unless marked.
+    const r1 = sec.table[1]?.side || sec.firstSide || 'RS';
+    const side = n % 2 === 1 ? r1 : (r1 === 'RS' ? 'WS' : 'RS');
+    return side === filter;
+  }
+
+  // ───────────────────────── simulation ─────────────────────────
+
+  const FLIP = { k: 'p', p: 'k', ktbl: 'ptbl', ptbl: 'ktbl', '?': '?', x: 'x', M: 'M' };
+  const MARK = 'M';   // a stitch marker sitting between stitches
+
+  function countSts(arr) { return arr ? arr.filter(f => f !== MARK).length : null; }
+
+  function staticConsumption(items, craft) {
+    let total = 0;
+    for (const it of items) {
+      const c = itemConsumption(it, craft);
+      if (c == null) return null;
+      total += c;
+    }
+    return total;
+  }
+
+  function itemConsumption(it, craft) {
+    if (it.type === 'unknown' || it.type === 'sub' || it.type === 'chartref') return null;
+    if (it.type === 'remark' || it.type === 'ncheck') return 0;
+    if (it.type === 'st' && (it.id === 'bo3n' || it.id === 'kspare')) return null;
+    if (it.type === 'st' && it.id === 'bo' && !it.fill) return it.n + 1;
+    if (it.type === 'estab') return it.fill ? null : it.n;
+    if (it.type === 'group') {
+      if (it.cluster) return clusterConsumption(it.cluster);
+      if (it.rep.mode !== 'times') return null;
+      const inner = staticConsumption(it.items, craft);
+      return inner == null ? null : inner * it.rep.n;
+    }
+    if (it.fill) return null;
+    if (craft === 'crochet') return crochetCost(it).consume;
+    if (it.id === 'cable') return it.cable.n;
+    const d = KNIT[it.id];
+    return d ? d.consumes * (it.n == null ? 1 : it.n) : null;
+  }
+
+  function clusterConsumption(loc) {
+    if (loc.kind === 'same' || loc.kind === 'ring') return 0;
+    if (loc.kind === 'sp') return loc.size || 1;
+    return loc.n;
+  }
+
+  function crochetCost(op) {
+    switch (op.id) {
+      case 'turn': case 'fo': case 'join': case 'ring': return { consume: 0, produce: 0 };
+      case 'ch':
+        if (op.turning) return { consume: 0, produce: 0 };
+        if (op.countsAs) return { consume: 1, produce: 1 };
+        return { consume: 0, produce: op.n };
+      case 'sk': return { consume: op.n, produce: 0 };
+      case 'inc': return { consume: op.n, produce: op.n * 2 };
+      case 'dec': case 'sc2tog': case 'hdc2tog': case 'dc2tog': return { consume: op.n * 2, produce: op.n };
+      case 'dc3tog': return { consume: op.n * 3, produce: op.n };
+      default: {
+        const loc = op.loc;
+        const per = op.per || 1;
+        if (loc.kind === 'next') return { consume: loc.n, produce: loc.n * per };
+        if (loc.kind === 'fromHook') return { consume: loc.n, produce: per };
+        if (loc.kind === 'sp') return { consume: loc.size || 1, produce: per };
+        return { consume: 0, produce: per };
+      }
+    }
+  }
+
+  const smLeaf = () => ({ kind: 'leaf', craft: 'knit', id: 'sm', n: 1, mods: [], implicit: true });
+
+  /** A marker sitting right in front of the next stitch gets slipped (patterns rarely say so). */
+  function passMarkers(ctx, out) {
+    while (ctx.queue && ctx.queue[0] === MARK && !ctx.noConsume) {
+      ctx.queue.shift();
+      ctx.produced.push(MARK);
+      out.push(smLeaf());
+    }
+  }
+
+  /** Run one row (or one pass through a repeat). */
+  function runRow(items, ctx) {
+    const out = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const explicitMarker = it.type === 'st' && (it.id === 'sm' || it.id === 'rm');
+      if (!explicitMarker && !(it.type === 'st' && KNIT[it.id]?.zero) && it.type !== 'remark' && it.type !== 'ncheck') passMarkers(ctx, out);
+      const pending = ctx.rhPending;
+      if (it.type === 'sub') out.push(runSub(ctx, staticConsumption(items.slice(i + 1), ctx.craft)));
+      else out.push(runItem(it, ctx));
+      if (pending && !(it.type === 'ncheck' || it.type === 'remark')) ctx.rhPending = false;
+      // "(= 1 st remains on right hand needle)" already says it; don't repeat it on the bind off.
+      if (it.type === 'ncheck' && it.where === 'rh' && out.length > 1) out[out.length - 2].rhNoted = true;
+    }
+    return out;
+  }
+
+  /** Stitches left on the needle (markers aren't stitches). */
+  function avail(ctx) { return ctx.queue ? countSts(ctx.queue) : null; }
+
+  /** Stitches available for a fill: to the end, or to the next marker. */
+  function fillAvail(ctx, fill) {
+    if (!ctx.queue) return null;
+    if (fill && fill.marker) {
+      const at = fill.lastMarker ? ctx.queue.lastIndexOf(MARK) : ctx.queue.indexOf(MARK);
+      if (at < 0) {
+        ctx.missingMarker = true;
+        ctx.warnings.push('This row works up to a marker, but I don\'t have a marker there. Did the pattern place one earlier?');
+        return countSts(ctx.queue) - fill.last;
+      }
+      return countSts(ctx.queue.slice(0, at)) - fill.last;
+    }
+    return countSts(ctx.queue) - (fill ? fill.last : 0);
+  }
+
+  function take(ctx, n) {
+    if (!ctx.queue) return Array(n).fill('?');
+    const got = [];
+    while (got.length < n && ctx.queue.length) {
+      const f = ctx.queue.shift();
+      if (f === MARK) { ctx.produced.push(MARK); continue; }
+      got.push(f);
+    }
+    if (got.length < n) {
+      ctx.short += n - got.length;
+      return got.concat(Array(n - got.length).fill('?'));
+    }
+    return got;
+  }
+
+  function runItem(it, ctx) {
+    const craft = ctx.craft;
+    if (it.type === 'unknown') {
+      // In a written-out step, plain-English clauses ("fold your work…") are directions, not stitches.
+      if (ctx.step && isProse(it.text)) return { kind: 'leaf', remark: true, text: tidyProse(it.text) };
+      ctx.uncertain = true;
+      ctx.warnings.push(`I don't recognize "${it.text}". Stitch counts after this point may be off.`);
+      return { kind: 'leaf', unknown: true, text: it.text };
+    }
+    if (it.type === 'remark') return { kind: 'leaf', remark: true, text: tidyProse(it.text) };
+    if (it.type === 'chartref') return runChartRef(it, ctx);
+    if (it.type === 'ncheck') return runNCheck(it, ctx);
+    if (it.type === 'group') return runGroup(it, ctx);
+    if (it.type === 'estab') return runEstab(it, ctx);
+    return craft === 'crochet' ? runCrochet(it, ctx) : runKnit(it, ctx);
+  }
+
+  function isProse(t) {
+    return (t.match(/[a-z]{3,}/g) || []).length >= 2;
+  }
+  function tidyProse(t) {
+    return t.replace(/§end/g, 'to end').replace(/§last(\d+)/g, 'to last $1').replace(/§bm(\d+)/g, 'to $1 before marker').replace(/§blm(\d+)/g, 'to $1 before the last marker')
+      .replace(/\bchain ([a-z0-9])\b/g, (m, c) => 'Chain ' + c.toUpperCase())
+      .replace(/\b(rs|ws|bo)\b/g, m => m.toUpperCase()).trim();
+  }
+
+  /** "(= 84 sts remain on spare needle)": compare with my own count. */
+  function runNCheck(it, ctx) {
+    let have = null;
+    if (it.where === 'spare') have = ctx.spare;
+    else if (it.where === 'rh') have = countSts(ctx.produced);
+    else if (it.where === 'beforeMarker') have = ctx.queue ? (ctx.queue.indexOf(MARK) < 0 ? countSts(ctx.queue) : ctx.queue.indexOf(MARK)) : null;
+    else have = ctx.queue ? countSts(ctx.queue) + countSts(ctx.produced) : null;
+    const ok = have == null ? null : have === it.n;
+    if (ok === false) ctx.warnings.push(`The pattern says ${it.where === 'beforeMarker' ? 'you should have ' : ''}${it.text}, but I count ${have}.`);
+    return { kind: 'leaf', check: true, ok, text: it.text };
+  }
+
+  /** "specified chart pattern": repeat the chart row across whatever the rest of the row leaves. */
+  function runSub(ctx, reserve) {
+    const ops = ctx.subOps;
+    if (!ops) {
+      ctx.uncertain = true;
+      ctx.warnings.push('This row says to work a chart or stitch pattern here, but I couldn\'t tell which one.');
+      return { kind: 'leaf', unresolved: true, text: 'chart pattern' };
+    }
+    const per = staticConsumption(ops, ctx.craft);
+    const a = avail(ctx);
+    if (a == null || reserve == null || per == null || per === 0) {
+      if (a == null) ctx.needCount = true;
+      ctx.uncertain = true;
+      return { kind: 'group', iterations: [runRow(ops, ctx)], times: null, rep: { mode: 'end' } };
+    }
+    const want = a - reserve;
+    const times = Math.max(0, Math.floor(want / per));
+    if (want % per !== 0) ctx.warnings.push(`The chart is ${per} sts wide, but ${want} sts are left for it. That doesn't divide evenly, so there are ${want % per} extra st${want % per === 1 ? '' : 's'}. Check your stitch count or size.`);
+    const iterations = [];
+    for (let i = 0; i < times; i++) iterations.push(runRow(ops, ctx));
+    return { kind: 'group', iterations, times, chart: true };
+  }
+
+  function runGroup(it, ctx) {
+    if (it.cluster) {
+      const saved = ctx.noConsume;
+      ctx.noConsume = true;
+      const inner = runRow(it.items, ctx);
+      ctx.noConsume = saved;
+      if (!saved) take(ctx, clusterConsumption(it.cluster));
+      return { kind: 'group', iterations: [inner], times: 1, cluster: it.cluster };
+    }
+    let times;
+    if (it.rep.mode === 'times') times = it.rep.n;
+    else {
+      const per = staticConsumption(it.items, ctx.craft);
+      const fill = it.rep.mode === 'last' ? { last: it.rep.n, marker: it.rep.marker, lastMarker: it.rep.lastMarker } : { last: 0 };
+      const want = fillAvail(ctx, fill);
+      if (want == null || per == null || per === 0) {
+        if (want == null) ctx.needCount = true;
+        ctx.uncertain = true;
+        const inner = runRow(it.items, ctx);
+        return { kind: 'group', iterations: [inner], times: null, rep: it.rep };
+      }
+      times = Math.floor(want / per);
+      if (want % per !== 0) ctx.warnings.push(`The repeat uses ${per} sts at a time, but ${want} sts are left for it. That doesn't divide evenly, so there are ${want % per} extra st${want % per === 1 ? '' : 's'}. Check your stitch count.`);
+      if (times < 0) times = 0;
+    }
+    const iterations = [];
+    for (let i = 0; i < times; i++) iterations.push(runRow(it.items, ctx));
+    return { kind: 'group', iterations, times };
+  }
+
+  /** Where "work Chart B to 2nd marker" stops: an index into the queue. */
+  function chartStop(it, ctx) {
+    const q = ctx.queue;
+    if (!it.to || it.to === 'end') return q.length;
+    if (it.to === 'last') return Math.max(0, q.lastIndexOf(MARK));
+    if (it.to === 'next') { const i = q.indexOf(MARK); return i < 0 ? q.length : i; }
+    // The Nth marker of the row, counting those already passed.
+    let need = +it.to - ctx.produced.filter(f => f === MARK).length;
+    for (let i = 0; i < q.length; i++) if (q[i] === MARK && --need === 0) return i;
+    return q.length;
+  }
+
+  /** "work Chart B to 2nd marker": repeat the chart row across those stitches, or point to the chart if we don't have it. */
+  function runChartRef(it, ctx) {
+    const label = `Chart ${it.chart} row ${it.row}${it.where ? ` (${it.where})` : ''}`;
+    const body = it.row != null && ctx.chartDefs?.[it.chart]?.row(it.row);
+    if (body) {
+      const ops = parseInstruction(stripExpected(body).body, ctx.craft, 'us');
+      ops.forEach(i => { if (i.type === 'st' && i.n == null && !i.fill) i.n = 1; });
+      const per = staticConsumption(ops, ctx.craft);
+      if (!ctx.queue) {
+        // Count unknown: show one pass of the chart row and how far to repeat it.
+        ctx.uncertain = true;
+        if (per == null || per === 0) return { kind: 'leaf', chartref: true, chart: it.chart, row: it.row, to: it.to, where: it.where };
+        return { kind: 'group', iterations: [runRow(ops, ctx)], times: null, rep: { mode: 'chartto', to: it.to || 'end' }, chartLabel: label };
+      }
+      // Work only this stretch: "k to end" in a chart row means to the end of the stretch.
+      const rest = ctx.queue.splice(chartStop(it, ctx));
+      let node;
+      if (per == null || per === 0) node = { kind: 'group', iterations: [runRow(ops, ctx)], times: 1, chartLabel: label };
+      else {
+        const want = countSts(ctx.queue);
+        const times = Math.floor(want / per);
+        if (want % per !== 0) ctx.warnings.push(`Chart ${it.chart} row ${it.row} uses ${per} sts, but ${want} sts are there for it${it.where ? ` (${it.where})` : ''}. That doesn't divide evenly, so there ${want % per === 1 ? 'is 1 extra st' : `are ${want % per} extra sts`}. Check the chart or your stitch count.`);
+        const iterations = [];
+        for (let i = 0; i < times; i++) iterations.push(runRow(ops, ctx));
+        node = { kind: 'group', iterations, times, chartLabel: label };
+      }
+      ctx.queue.push(...rest);
+      return node;
+    }
+    ctx.uncertain = true;      // the chart may add or remove stitches; the count isn't known after this
+    if (ctx.queue) {
+      const part = ctx.queue.splice(0, chartStop(it, ctx));
+      ctx.produced.push(...part.map(f => f === MARK ? MARK : '?'));
+    }
+    return { kind: 'leaf', chartref: true, chart: it.chart, row: it.row, to: it.to, where: it.where };
+  }
+
+  function runEstab(it, ctx) {
+    let n = it.n;
+    if (n == null) {
+      n = fillAvail(ctx, it.fill);
+      if (n == null) {
+        ctx.needCount = true; ctx.uncertain = true;
+        return { kind: 'leaf', unresolved: true, text: 'work as established' };
+      }
+    }
+    const leaves = [];
+    let unsure = false;
+    for (let i = 0; i < n; i++) {
+      passMarkers(ctx, leaves);
+      const f = take(ctx, 1)[0];
+      if (f === '?' || f === 'x') { unsure = true; continue; }
+      leaves.push({ kind: 'leaf', craft: 'knit', id: f, n: 1, mods: [] });
+      ctx.produced.push(f);
+    }
+    if (unsure) {
+      ctx.uncertain = true;
+      ctx.warnings.push('"Work as established" needs to know what the previous row looked like, and I couldn\'t tell for some stitches.');
+      return { kind: 'leaf', unresolved: true, text: 'work as established' };
+    }
+    return { kind: 'group', iterations: [leaves], times: 1, flat: true };
+  }
+
+  function runKnit(it, ctx) {
+    const def = it.id === 'cable' ? { consumes: it.cable.n, faces: Array(it.cable.n).fill('k') } : KNIT[it.id];
+    const leaf = (n) => ({ kind: 'leaf', craft: 'knit', id: it.id, n, mods: it.mods || [], cable: it.cable, where: it.where });
+
+    // Markers
+    if (it.id === 'pm') { if (!ctx.noConsume) ctx.produced.push(MARK); return leaf(1); }
+    if (it.id === 'sm' || it.id === 'rm') {
+      if (ctx.queue && !ctx.noConsume) {
+        if (ctx.queue[0] === MARK) { ctx.queue.shift(); if (it.id === 'sm') ctx.produced.push(MARK); }
+        else if (!ctx.step) ctx.missingMarker = true, ctx.warnings.push(`The pattern says "${it.id}" here, but by my count the marker isn't next. Check the stitch count before it.`);
+      }
+      return leaf(1);
+    }
+
+    // Construction steps
+    if (it.id === 'spare') { ctx.spare = it.n; return leaf(it.n); }
+    if (it.id === 'bo3n') {
+      // Binding off N leaves 1 st on the right needle: N + 1 from each needle are used.
+      // Straight after another step the yarn is at the far end, so that's where it starts.
+      if (ctx.fromEnd && ctx.queue) {
+        let need = it.n + 1;
+        for (let j = ctx.queue.length - 1; j >= 0 && need > 0; j--) if (ctx.queue[j] !== MARK) { ctx.queue.splice(j, 1); need--; }
+        if (need > 0) ctx.short += need;
+      } else take(ctx, it.n + 1);
+      if (ctx.spare != null) {
+        if (ctx.spare < it.n + 1) ctx.warnings.push(`The 3-needle bind off needs ${it.n + 1} sts on the spare needle, but I only have ${ctx.spare} there.`);
+        ctx.spare = Math.max(0, ctx.spare - (it.n + 1));
+      }
+      ctx.produced.push('?');
+      ctx.rhPending = true;
+      return leaf(it.n);
+    }
+    if (it.id === 'mvrh') {
+      let j = ctx.produced.length - 1;
+      while (j >= 0 && ctx.produced[j] === MARK) j--;
+      if (j >= 0 && ctx.queue) ctx.queue.push(ctx.produced.splice(j, 1)[0]);
+      return leaf(1);
+    }
+    if (it.id === 'kspare') {
+      const n = ctx.spare || 0;
+      if (ctx.spare == null) ctx.warnings.push('The pattern says to knit the stitches on the spare needle, but I don\'t know how many are there.');
+      for (let i = 0; i < n; i++) ctx.produced.push('k');
+      ctx.spare = 0;
+      return leaf(n);
+    }
+
+    let n = it.n == null ? 1 : it.n;
+    if (it.fill) {
+      const want = fillAvail(ctx, it.fill);
+      if (want == null) {
+        ctx.needCount = true; ctx.uncertain = true;
+        return { kind: 'leaf', craft: 'knit', id: it.id, unresolved: true, fill: it.fill, mods: it.mods || [] };
+      }
+      n = def.consumes ? Math.floor(want / def.consumes) : 0;
+      if (want < 0) { ctx.warnings.push(`This row asks to stop ${it.fill.last} sts before the ${it.fill.marker ? 'marker' : 'end'}, but there aren't that many left.`); n = 0; }
+    }
+
+    // Plain stitches that run past a marker are split there: "k20, sm, k22".
+    if (def.numbered && def.consumes && ctx.queue && !ctx.noConsume && ctx.queue.slice(0, n + 8).includes(MARK)) {
+      const parts = [];
+      let left = n;
+      while (left > 0) {
+        if (ctx.queue[0] === MARK) { ctx.queue.shift(); ctx.produced.push(MARK); parts.push(smLeaf()); continue; }
+        const at = ctx.queue.indexOf(MARK);
+        const chunk = at < 0 ? left : Math.min(left, at);
+        take(ctx, chunk);
+        for (let i = 0; i < chunk; i++) ctx.produced.push(...def.faces);
+        parts.push(leaf(chunk));
+        left -= chunk;
+        if (at < 0) break;
+      }
+      return parts.length === 1 ? parts[0] : { kind: 'group', iterations: [parts], times: 1, flat: true };
+    }
+
+    // Bind off N (not to the end) leaves 1 st on the right needle.
+    if (it.id === 'bo' && !it.fill && !ctx.noConsume) {
+      take(ctx, n + 1);
+      ctx.produced.push('?');
+      ctx.rhPending = true;
+      return leaf(n);
+    }
+    // By convention, that stitch counts as the first one of a "k2" straight after.
+    if (ctx.rhPending && (it.id === 'k' || it.id === 'p') && !it.fill && n >= 1 && !ctx.noConsume) {
+      take(ctx, n - 1);
+      for (let i = 0; i < n - 1; i++) ctx.produced.push(...def.faces);
+      return { ...leaf(n), inclRH: true };
+    }
+
+    if (!ctx.noConsume) take(ctx, def.consumes * n);
+    for (let i = 0; i < n; i++) ctx.produced.push(...def.faces);
+    if (def.removes) {
+      for (let i = 0; i < def.removes * n; i++) {
+        let j = ctx.produced.length - 2;
+        while (j >= 0 && ctx.produced[j] === MARK) j--;
+        if (j >= 0) ctx.produced.splice(j, 1);
+      }
+    }
+    return leaf(n);
+  }
+
+  function runCrochet(it, ctx) {
+    let op = it;
+    if (it.fill || (it.loc && it.loc.kind === 'fill')) {
+      const last = it.fill ? it.fill.last : it.loc.last;
+      const a = avail(ctx);
+      if (a == null) {
+        ctx.needCount = true; ctx.uncertain = true;
+        return { kind: 'leaf', craft: 'crochet', ...it, unresolved: true };
+      }
+      const per = (it.id === 'dec' || /2tog$/.test(it.id)) ? 2 : /3tog$/.test(it.id) ? 3 : 1;
+      const units = Math.floor((a - last) / per);
+      op = it.loc ? { ...it, loc: { kind: 'next', n: units } } : { ...it, n: units, fill: null };
+    }
+    const cost = crochetCost(op);
+    if (!ctx.noConsume) take(ctx, cost.consume);
+    for (let i = 0; i < cost.produce; i++) ctx.produced.push('x');
+    return { kind: 'leaf', craft: 'crochet', ...op };
+  }
+
+  /** Crochet: decide which chains are turning chains. */
+  function markTurning(items) {
+    // A chain that opens a row (and isn't the whole row) is a turning chain,
+    // unless the pattern says it counts as a stitch. So is "ch 1, turn".
+    if (items.length >= 2) {
+      const first = items[0];
+      if (first.type === 'st' && first.id === 'ch' && !first.countsAs) first.turning = true;
+    }
+    for (let i = 0; i < items.length - 1; i++) {
+      if (items[i].type === 'st' && items[i].id === 'ch' && items[i + 1].type === 'st' && items[i + 1].id === 'turn') items[i].turning = true;
+    }
+  }
+
+  // ───────────────────────── top level ─────────────────────────
+
+  /**
+   * opts: { craft: 'auto'|'knit'|'crochet', worked: 'auto'|'flat'|'round', firstSide: 'RS'|'WS',
+   *         castOn: number|null, edge: { n, type: 'garter'|'stockinette' }, terms: 'auto'|'us'|'uk',
+   *         size: index into the pattern's size list (0 = first) }
+   */
+  /** Chart-editor symbols: [RS, WS] stitch for each key. 'x' is "no stitch". */
+  const GRID_SYMBOLS = {
+    '.': ['k', 'p'], '-': ['p', 'k'], 'o': ['yo', 'yo'], '/': ['k2tog', 'p2tog'], '\\': ['ssk', 'ssp'],
+    '^': ['s2kp', 's2kp'], 't': ['k1 tbl', 'p1 tbl'], 'b': ['mb', 'mb'], 'l': ['m1l', 'm1l'], 'r': ['m1r', 'm1r'],
+    'v': ['sl1 wyib', 'sl1 wyif'], 'x': [null, null],
+  };
+
+  /** A chart from the editor → "CHART B" with written rows. rows[0] is row 1, each a string read left to right as drawn. */
+  function chartToText(chart) {
+    const lines = [`CHART ${String(chart.name || '?').toUpperCase()} (from the chart editor)`];
+    (chart.rows || []).forEach((cells, i) => {
+      const n = i + 1;
+      const odd = n % 2 === 1;
+      const side = chart.round ? 'RS' : odd === ((chart.firstSide || 'RS') === 'RS') ? 'RS' : 'WS';
+      // RS rows are worked right to left, WS rows left to right.
+      const seq = [...cells].map(c => GRID_SYMBOLS[c] ? GRID_SYMBOLS[c][side === 'RS' ? 0 : 1] : (side === 'RS' ? 'k' : 'p'));
+      if (side === 'RS') seq.reverse();
+      const parts = [];
+      for (const st of seq) {
+        if (!st) continue;
+        const last = parts[parts.length - 1];
+        if ((st === 'k' || st === 'p') && last && last.id === st) last.n++;
+        else parts.push({ id: st, n: 1 });
+      }
+      const body = parts.map(p => (p.id === 'k' || p.id === 'p') ? p.id + p.n : p.id).join(', ');
+      if (body) lines.push(`${chart.round ? 'Rnd' : 'Row'} ${n}${chart.round ? '' : ` (${side})`}: ${body}.`);
+    });
+    return lines.join('\n');
+  }
+
+  function sortPattern(text, opts = {}) {
+    const sizes = detectSizes(text);
+    const sizeIdx = sizes ? Math.min(Math.max(0, opts.size || 0), sizes.count - 1) : 0;
+    if (sizes) text = applySize(text, sizeIdx, sizes.count);
+    const editorCharts = (opts.charts || []).filter(c => c && c.name && c.rows && c.rows.length);
+    if (editorCharts.length) text += '\n' + editorCharts.map(chartToText).join('\n');
+    const craft = !opts.craft || opts.craft === 'auto' ? detectCraft(text) : opts.craft;
+    const terms = craft === 'crochet' ? (!opts.terms || opts.terms === 'auto' ? detectTerms(text) : opts.terms) : null;
+    const { lines, skipped } = prepareLines(text, craft);
+    const program = buildProgram(lines, craft);
+    const progRows = program.filter(p => p.type === 'row');
+    const joinHint = /\bjoin\b[^.]*\bin\s+the\s+round\b/i.test(text);
+    const anyRound = progRows.some(p => p.round === true) || joinHint;
+    const anyFlat = progRows.some(p => p.round === false);
+    const auto = !opts.worked || opts.worked === 'auto';
+    // Patterns can switch (flat yoke, then joined body): in auto mode each row's own word decides.
+    const worked = auto ? (anyRound && !anyFlat ? 'round' : 'flat') : opts.worked;
+    let lastIsRound = auto ? (anyRound && !anyFlat) : worked === 'round';
+    const edge = craft === 'knit' && worked === 'flat' && opts.edge && opts.edge.n > 0 ? opts.edge : null;
+    const E = edge ? edge.n : 0;
+
+    const result = { craft, terms, worked, entries: [], assumptions: [], used: new Set(), edge, skipped,
+      sizes: sizes ? { ...sizes, index: sizeIdx } : null };
+    const assume = t => { if (!result.assumptions.includes(t)) result.assumptions.push(t); };
+    if (sizes) {
+      const name = sizes.labels ? sizes.labels[sizeIdx] : `size ${sizeIdx + 1}`;
+      assume(`This pattern has ${sizes.count} sizes. I'm showing the numbers for ${name}. You can change the size in the settings.`);
+    }
+    if (skipped.length) {
+      const sample = skipped.slice(0, 6).map(x => `"${x}"`).join(', ');
+      assume(`I skipped ${skipped.length} line${skipped.length === 1 ? '' : 's'} that looked like chart labels, a chart key or page clutter: ${sample}${skipped.length > 6 ? ', …' : ''}.`);
+    }
+
+    if (opts.edge && opts.edge.n > 0 && !edge) {
+      if (craft === 'crochet') assume('Edge stitches are a knitting option, so I left them off.');
+      else assume('You\'re working in the round, so there are no edges. I left the edge stitches off.');
+    }
+
+    let faces = null;           // body stitches after the last row, in work order
+    let spare = null;           // stitches waiting on a spare needle
+    let lastWasStep = false, everMarkers = false, noMarkerNoted = false;
+    // Charts referenced by name ("work Chart B to 2nd marker"): which row of each was worked last.
+    const knownCharts = program.charts || {};
+    let lastCharts = {}, lastChartOps = null, lastTemplate = null, countLostToChart = false, lostNoted = false;
+    const findTemplate = text => {
+      const m = text.match(/\busing\s+(?:the\s+)?(.+?)\s+method\b/i);
+      if (!m) return null;
+      const name = sectionKey(m[1]).replace(/\brep\b/g, 'repeat');
+      return (program.templates || []).find(t => t.key.startsWith(name) || name.startsWith(t.key.replace(/\s+method$/, ''))) || null;
+    };
+    const pictureCharts = [...new Set(program.filter(it => it.type === 'row' && it.body)
+      .flatMap(it => [...it.body.matchAll(/\bchart\s+([a-z])\b/gi)].map(m => m[1].toUpperCase())))]
+      .filter(c => !knownCharts[c]).sort();
+    result.missingCharts = pictureCharts;
+    let pictureNoted = false;
+    const chartRefsIn = ops => ops.flatMap(o => o.type === 'chartref' ? [o] : o.type === 'group' ? chartRefsIn(o.items) : []);
+    const cloneOps = ops => ops.map(o => o.type === 'chartref' ? { ...o, row: null } : o.type === 'group' ? { ...o, items: cloneOps(o.items) } : o);
+    let lastSide = null;
+    let counter = 0;
+    let firstRowSide = opts.firstSide || 'RS';
+    let castOnFromUser = opts.castOn != null && opts.castOn !== '' && !isNaN(+opts.castOn);
+    let firstRowSeen = false;
+    const setCount = (total, why) => {
+      const body = total - 2 * E;
+      if (body < 0) { assume(`The cast-on (${total}) is smaller than the edge stitches (${2 * E}). Check your numbers.`); faces = null; return; }
+      faces = Array(body).fill(craft === 'crochet' ? 'x' : '?');
+      countLostToChart = false;
+      if (why) assume(why);
+    };
+
+    if (castOnFromUser) setCount(+opts.castOn, E ? `You cast on ${+opts.castOn}. That includes the ${E} edge stitches on each side, so the pattern itself works over ${+opts.castOn - 2 * E}.` : null);
+
+    for (const item of program) {
+      if (item.type === 'castOn') {
+        if (!castOnFromUser) {
+          setCount(item.n, E && item.n ? `The cast-on of ${item.n} includes the ${E} edge stitches on each side, so the pattern itself works over ${item.n - 2 * E}.` : null);
+        }
+        result.entries.push({ kind: 'castOn', n: item.n, foundation: item.foundation, ring: item.ring, pickup: item.pickup, raw: item.raw });
+        if (item.pickup) result.used.add('k:pu');
+        if (item.foundation) result.used.add('c:ch');
+        if (item.ring) result.used.add('c:ring');
+        continue;
+      }
+      if (item.type === 'note' || item.type === 'heading') {
+        result.entries.push({ kind: item.type, text: item.text, directive: item.directive, reference: item.reference });
+        continue;
+      }
+      if (item.type === 'warnNote') { result.entries.push({ kind: 'warning', text: item.text }); continue; }
+      if (item.type === 'clearMarkers') {
+        if (faces) faces = faces.filter(f => f !== MARK);
+        // Show it in the last row: the markers you slip there come off instead.
+        const lastRow = [...result.entries].reverse().find(e => e.kind === 'row');
+        if (lastRow) swapImplicitMarkers(lastRow.tree);
+        continue;
+      }
+      if (item.type === 'check') {
+        const have = faces ? countSts(faces) + 2 * E : null;
+        if (have == null) { setCount(item.n); result.entries.push({ kind: 'check', n: item.n, ok: null }); }
+        else result.entries.push({ kind: 'check', n: item.n, have, ok: have === item.n });
+        continue;
+      }
+      if (item.type === 'assume') { assume(item.text); continue; }
+      if (item.type === 'missing') {
+        result.entries.push({ kind: 'warning', text: item.to && item.to !== item.num
+          ? `Rows ${item.num}–${item.to} aren't written out in the pattern, and I couldn't find a rule (like "all WS rows") that covers them.`
+          : `Row ${item.num} isn't written out in the pattern, and I couldn't find a rule (like "all WS rows") that covers it.` });
+        continue;
+      }
+      if (item.type === 'until') {
+        result.entries.push({ kind: 'until', a: item.a, b: item.b, text: item.text, round: item.round || worked === 'round' });
+        // If those rows change the count, we lose track.
+        const block = result.entries.filter(e => e.kind === 'row' && e.num >= item.a && e.num <= item.b && !e.repeat);
+        const firstIdx = result.entries.findIndex(e => e.kind === 'row' && e.num === item.a && !e.repeat);
+        const before = firstIdx > 0 ? [...result.entries.slice(0, firstIdx)].reverse().find(e => e.kind === 'row')?.count : null;
+        const after = block.length ? block[block.length - 1].count : null;
+        if (before != null && after != null && before !== after) {
+          faces = null;
+          assume(`Rows ${item.a}–${item.b} change the stitch count, and they repeat "${item.text}". I can't tell how many times that is, so I stopped tracking the count there.`);
+        }
+        continue;
+      }
+
+      // ── a row ──
+      const isRound = auto ? (item.round != null ? item.round : lastIsRound) : worked === 'round';
+      lastIsRound = isRound;
+      let side;
+      if (item.step) side = null;
+      else if (isRound) side = 'RS';
+      else if (item.side) side = item.side;
+      else if (item.num != null) {
+        if (!firstRowSeen && item.num === 1 && item.side) firstRowSide = item.side;
+        side = item.num % 2 === 1 ? firstRowSide : (firstRowSide === 'RS' ? 'WS' : 'RS');
+      } else side = lastSide ? (lastSide === 'RS' ? 'WS' : 'RS') : firstRowSide;
+      if (item.num === 1 && item.side && !item.repeat) firstRowSide = item.side;
+      firstRowSeen = true;
+
+      const { body, expected } = stripExpected(item.body);
+      let items = parseInstruction(body, craft, terms);
+      const howto = items.howto;
+      // "Using BASIC ROWS REPEAT METHOD, work Chart B…": the named row template wraps this row.
+      let tmpl = null;
+      const tr = craft === 'knit' && items.find(i => i.type === 'remark' && findTemplate(i.text));
+      if (tr) { tmpl = findTemplate(tr.text); items = items.filter(i => i !== tr); }
+      const own = chartRefsIn(items);
+      if (lastChartOps && items.some(i => i.type === 'estab') && !own.length) {
+        // "Work in pattern as established" straight after chart rows: the same charts, one row on.
+        const lastOfBlock = !item.of || item.of.i === item.of.n;
+        items = [...cloneOps(lastChartOps), ...items.filter(i => i.type === 'remark' && (lastOfBlock || !/^(?:ending|end)\b/.test(i.text)))];
+        tmpl = tmpl || lastTemplate;
+      } else if (lastChartOps && own.length && own.every(r => !r.to && r.where) && chartRefsIn(lastChartOps).some(r => r.where)) {
+        // "Work Chart C for each Front, Chart A for Back": same layout as before, new charts.
+        const pick = where => own.find(r => (/back/.test(where) ? /back/ : /front/).test(r.where))?.chart;
+        const mapped = cloneOps(lastChartOps).map(o => o.type === 'chartref' && o.where && pick(o.where) ? { ...o, chart: pick(o.where) } : o);
+        items = [...mapped, ...items.filter(i => i.type === 'remark')];
+        tmpl = tmpl || lastTemplate;
+      }
+      const chartCore = items.filter(i => i.type !== 'remark' && i.type !== 'estab');
+      if (tmpl && chartRefsIn(items).length) {
+        const tb = tmpl.lookup(side === 'WS' ? 2 : 1)?.body;
+        const pm = tb && tb.match(PLACEHOLDER_RE);
+        if (pm) {
+          const pre = parseInstruction(tb.slice(0, pm.index).replace(/[\s,;]+$/, ''), craft, terms);
+          const post = parseInstruction(tb.slice(pm.index + pm[0].length).replace(/^[\s,;]+/, '').replace(/[.\s]+$/, ''), craft, terms);
+          items = [...pre, ...items, ...post];
+        }
+      }
+      items.howto = howto;
+      const refs = chartRefsIn(items);
+      for (const r of refs) {
+        if (r.row == null) {
+          const prev = lastCharts[r.chart], h = knownCharts[r.chart]?.height;
+          r.row = prev == null ? 1 : h ? prev % h + 1 : prev + 1;
+        }
+        r.known = !!knownCharts[r.chart];
+      }
+      if (refs.some(r => !r.known) && !pictureNoted && pictureCharts.length) {
+        pictureNoted = true;
+        const names = pictureCharts.length === 1 ? `Chart ${pictureCharts[0]} isn't` : `Charts ${pictureCharts.slice(0, -1).join(', ')} and ${pictureCharts[pictureCharts.length - 1]} aren't`;
+        result.entries.push({ kind: 'warning', text: `${names} written out in the text you pasted (they're probably pictures in your PDF), so I can't spell out their stitches. For these rows I tell you which chart row to work on each part. Follow the chart for the stitches, or type the chart into the chart editor under your pattern and I'll write these rows out in full.` });
+      }
+      const subOps = item.sub ? parseInstruction(stripExpected(item.sub).body, craft, terms) : null;
+      if (craft === 'knit') {
+        // A row that is just "knit" or "purl" means the whole row.
+        const real = items.filter(i => i.type !== 'remark');
+        if (real.length === 1 && real[0].type === 'st' && KNIT[real[0].id]?.numbered && real[0].n == null && !real[0].fill && real[0].id !== 'sl')
+          real[0].fill = { last: 0 };
+        items.forEach(i => { if (i.type === 'st' && i.n == null && !i.fill) i.n = 1; });
+      } else {
+        markTurning(items);
+        const ch = items.find(i => i.type === 'st' && i.id === 'ch' && i.turning);
+        if (ch && ch.n >= 2 && !ch.saidNoCount) assume(`A turning chain of ${ch.n} sometimes counts as a stitch. Your pattern doesn't say, so I didn't count it. If the pattern's stitch counts come out 1 higher than mine, that's why.`);
+      }
+
+      // Prepare the stitches waiting to be worked.
+      let queue = null;
+      // A step after another step carries on in the same direction; otherwise flat work turns.
+      if (faces) queue = (isRound || (item.step && lastWasStep)) ? faces.slice() : faces.slice().reverse().map(f => FLIP[f] || f);
+      if (!queue) {
+        const c = staticConsumption(items, craft);
+        if (c != null && !(c === 0 && craft === 'knit')) {
+          queue = Array(c).fill(craft === 'crochet' ? 'x' : '?');
+          if (counter === 0) {
+            if (craft === 'knit') assume(`The pattern doesn't say how many stitches to cast on. Row ${item.num ?? 1} uses ${c + 2 * E}, so I went with that.${E ? ` (That includes the ${E} edge stitches on each side.)` : ''}`);
+            else if (c > 0) assume(`The pattern doesn't give a foundation chain. Row ${item.num ?? 1} works into ${c} stitches, so I assumed you start with ${c}.`);
+          }
+        }
+      }
+
+      const ctx = { craft, queue, produced: [], warnings: [], short: 0, uncertain: false, needCount: false, subOps, spare, chartDefs: knownCharts,
+        step: !!item.step, fromEnd: !!item.step && lastWasStep };
+      const tree = runRow(items, ctx);
+      // Markers sitting at the very end of the row stay on the needle.
+      while (ctx.queue && ctx.queue[0] === MARK) ctx.produced.push(ctx.queue.shift());
+
+      if (ctx.short) ctx.warnings.push(`This row needs ${ctx.short} more st${ctx.short === 1 ? '' : 's'} than there are. Check the stitch count of the row before.`);
+      spare = ctx.spare;
+      if (ctx.queue && countSts(ctx.queue) && !ctx.uncertain && !item.step) {
+        const left = countSts(ctx.queue);
+        ctx.warnings.push(`${left} st${left === 1 ? ' is' : 's are'} left unworked at the end of this ${isRound ? 'round' : 'row'}. That's normal for short rows; otherwise check the stitch count.`);
+      }
+      if (ctx.missingMarker && !everMarkers && !ctx.queue?.includes(MARK)) {
+        // Nothing upstream placed a marker: probably only part of the pattern was pasted.
+        // One clear note beats a cascade of count warnings that all stem from this.
+        ctx.warnings = [noMarkerNoted
+          ? 'This row needs markers too (see the note on the first row that uses them).'
+          : 'This row works to markers, but no markers were placed in the text you pasted. If you\'re starting partway through the pattern, paste the earlier section where the markers are placed (look for "PM") too. Until then, the stitch counts in this row are guesses.'];
+        noMarkerNoted = true;
+      }
+      if (ctx.needCount && countLostToChart) {
+        // We lost count at the chart rows; one note is enough.
+        if (!lostNoted) ctx.warnings.push('I lost track of the stitch count at the chart rows above (the charts aren\'t written out), so this row is written the way the pattern gives it.');
+        lostNoted = true;
+        ctx.needCount = false;
+      }
+      if (ctx.needCount) ctx.warnings.push(craft === 'knit'
+        ? 'I need your stitch count to write this row out. Enter your cast-on number in the settings.'
+        : 'I need your stitch count to write this row out. Enter your starting chain count in the settings.');
+
+      // Edge stitches
+      let edgeL = null, edgeR = null;
+      if (edge) {
+        const id = edge.type === 'garter' ? 'k' : (side === 'RS' ? 'k' : 'p');
+        edgeL = { kind: 'leaf', craft: 'knit', id, n: E, mods: [], edge: true };
+        edgeR = { kind: 'leaf', craft: 'knit', id, n: E, mods: [], edge: true };
+      }
+
+      if (item.step && !ctx.uncertain) {
+        // A step doesn't have to reach the end: unworked stitches are still on the needle.
+        // Which stitch is where gets fuzzy after joins, so keep the count but not the look.
+        faces = [...(ctx.queue || []), ...ctx.produced].map(f => f === MARK ? MARK : '?');
+      } else faces = ctx.uncertain ? null : ctx.produced;
+      lastWasStep = !!item.step;
+      if (refs.length) {
+        lastCharts = {};
+        refs.forEach(r => { lastCharts[r.chart] = r.row; });
+        lastChartOps = chartCore;
+        lastTemplate = tmpl;
+        if (refs.some(r => !r.known)) countLostToChart = true;
+      } else if (item.chartAt) {
+        lastCharts = { [item.chartAt.chart]: item.chartAt.row };
+        lastChartOps = null; lastTemplate = null;
+      } else { lastCharts = {}; lastChartOps = null; lastTemplate = null; }
+      if (ctx.produced.includes(MARK) || (ctx.queue && ctx.queue.includes(MARK))) everMarkers = true;
+      let count = faces ? countSts(faces) + 2 * E : null;
+      if (expected != null) {
+        if (count != null && count !== expected) {
+          ctx.warnings.push(`The pattern says ${expected} sts at the end of this ${isRound ? 'round' : 'row'}, but I count ${count}.`);
+        } else if (count == null) {
+          setCount(expected);
+          count = expected;
+        }
+      }
+
+      counter++;
+      lastSide = side;
+      result.entries.push({
+        kind: 'row', counter, num: item.num, label: item.label, prefix: item.prefix, side, isRound, step: !!item.step,
+        copiedFrom: item.copiedFrom, repeat: item.repeat, of: item.of,
+        tree, edgeL, edgeR, count, expected, warnings: ctx.warnings, source: item.body, howto: items.howto || [],
+      });
+    }
+
+    collectUsed(result);
+    return result;
+  }
+
+  function swapImplicitMarkers(nodes) {
+    for (const n of nodes) {
+      if (n.kind === 'group') n.iterations.forEach(swapImplicitMarkers);
+      else if (n.kind === 'leaf' && n.implicit && n.id === 'sm') n.id = 'rm';
+    }
+  }
+
+  // ───────────────────────── rendering ─────────────────────────
+
+  function collectUsed(result) {
+    const used = result.used;
+    const walk = n => {
+      if (!n) return;
+      if (n.kind === 'group') { n.iterations.forEach(it => it.forEach(walk)); if (n.cluster) noteLoc(n.cluster); return; }
+      if (n.unknown) return;
+      if (n.craft === 'knit') {
+        if (n.unresolved && !n.id) return;
+        if (n.id === 'cable') used.add('cable:' + n.cable.text);
+        else if (n.id === 'ktbl') { used.add('k:k'); used.add('m:tbl'); }
+        else if (n.id === 'ptbl') { used.add('k:p'); used.add('m:tbl'); }
+        else if (n.id) used.add('k:' + n.id);
+        (n.mods || []).forEach(m => used.add('m:' + m));
+        if (n.edge) used.add('g:edge');
+      } else if (n.craft === 'crochet') {
+        used.add('c:' + n.id);
+        if (n.id === 'ch' && n.turning) used.add('x:turning');
+        if (n.id === 'inc' || n.id === 'dec') used.add('c:sc');
+        (n.mods || []).forEach(m => used.add('x:' + m));
+        if (n.loc) noteLoc(n.loc);
+      }
+    };
+    const noteLoc = loc => {
+      if (loc.kind === 'fromHook') used.add('x:fromHook');
+      if (loc.kind === 'sp') used.add('x:chsp');
+      if (loc.kind === 'ring') used.add('c:ring');
+    };
+    for (const e of result.entries) {
+      if (e.kind !== 'row') continue;
+      e.tree.forEach(walk);
+      if (e.edgeL) walk(e.edgeL);
+      if (!e.isRound && result.craft === 'knit') used.add('g:' + e.side);
+      if (e.isRound) used.add('g:rnd');
+    }
+    if (result.craft === 'crochet') used.add('x:st');
+  }
+
+  function flatten(nodes) {
+    const out = [];
+    for (const n of nodes) {
+      if (n.kind === 'group' && !n.cluster && n.times != null) {
+        if (n.chartLabel) out.push({ kind: 'leaf', chartref: true, labelOnly: true, text: n.chartLabel + ':' });
+        n.iterations.forEach(it => out.push(...flatten(it)));
+      }
+      else out.push(n);
+    }
+    return out;
+  }
+
+  function sameRun(a, b, keepEdges) {
+    if (a.kind !== 'leaf' || b.kind !== 'leaf' || a.unresolved || b.unresolved || a.unknown || b.unknown) return false;
+    if (keepEdges && !!a.edge !== !!b.edge) return false;
+    if (a.craft === 'knit' && b.craft === 'knit') {
+      if (a.inclRH || b.inclRH) return false;
+      return a.id === b.id && ['k', 'p', 'ktbl', 'ptbl'].includes(a.id) && (a.mods || []).join() === (b.mods || []).join();
+    }
+    if (a.craft === 'crochet' && b.craft === 'crochet') {
+      if (a.id !== b.id) return false;
+      if (['inc', 'dec', 'sc2tog', 'hdc2tog', 'dc2tog', 'dc3tog', 'sk'].includes(a.id)) return true;
+      return a.loc && b.loc && a.loc.kind === 'next' && b.loc.kind === 'next' && (a.per || 1) === 1 && (b.per || 1) === 1
+        && (a.mods || []).join() === (b.mods || []).join();
+    }
+    return false;
+  }
+
+  function mergeLeaves(leaves, keepEdges) {
+    const out = [];
+    for (const l of leaves) {
+      const prev = out[out.length - 1];
+      if (prev && sameRun(prev, l, keepEdges)) {
+        const p = { ...prev };
+        if (p.craft === 'crochet' && p.loc && !['inc', 'dec', 'sk'].includes(p.id) && !/tog$/.test(p.id)) p.loc = { ...p.loc, n: p.loc.n + l.loc.n };
+        else p.n = (p.n || 1) + (l.n || 1);
+        if (!l.edge) delete p.edge;
+        out[out.length - 1] = p;
+      } else out.push(l);
+    }
+    return out.filter(l => !(l.kind === 'leaf' && l.craft === 'knit' && l.n === 0 && !l.unresolved));
+  }
+
+  /** Turn a row into a list of display segments: {text, key, cls}. */
+  function renderRow(entry, result, opts = {}) {
+    const style = opts.style || 'abbr';
+    const keepEdges = !!opts.keepEdges;
+    const nodes = [...(entry.edgeL ? [entry.edgeL] : []), ...entry.tree, ...(entry.edgeR ? [entry.edgeR] : [])];
+    const mode = opts.repeats || 'auto';
+    if (mode === 'auto') {
+      // Write repeats out in full unless that makes the row too long to follow.
+      const full = renderNodes(nodes, result, { style, keepEdges, grouped: false });
+      if (full.length <= AUTO_EXPAND_MAX) return full;
+      return renderNodes(nodes, result, { style, keepEdges, grouped: true });
+    }
+    return renderNodes(nodes, result, { style, keepEdges, grouped: mode === 'group' });
+  }
+
+  const AUTO_EXPAND_MAX = 10;
+
+  function samePasses(g, result, o) {
+    if (!g.iterations || g.iterations.length < 2) return true;
+    const sig = it => mergeLeaves(flatten(it), o.keepEdges).map(l => l.kind === 'leaf' ? leafSeg(l, result, o.style).text : '#').join('|');
+    const first = sig(g.iterations[0]);
+    return g.iterations.every(it => sig(it) === first);
+  }
+
+  /** Fold repeating runs back into groups: k2, p2, k2, p2, … → (k2, p2) 24 times. */
+  function compressRuns(list, result, style) {
+    const sig = list.map(l => l.kind === 'leaf' ? leafSeg(l, result, style).text + (l.edge ? '|e' : '') : null);
+    const same = (a, b, p) => { for (let j = 0; j < p; j++) if (sig[a + j] == null || sig[a + j] !== sig[b + j]) return false; return true; };
+    const out = [];
+    let i = 0;
+    while (i < list.length) {
+      let best = null;
+      for (let p = 1; p <= 8 && i + 2 * p <= list.length; p++) {
+        let k = 1;
+        while (i + (k + 1) * p <= list.length && same(i, i + k * p, p)) k++;
+        const covers = k * p;
+        if (k >= 2 && (k >= 3 || p >= 2) && covers >= 4 && (!best || covers > best.k * best.p)) best = { p, k };
+      }
+      if (best) {
+        out.push({ kind: 'group', iterations: [list.slice(i, i + best.p)], times: best.k });
+        i += best.k * best.p;
+      } else out.push(list[i++]);
+    }
+    return out;
+  }
+
+  function renderNodes(nodes, result, o) {
+    let list;
+    if (o.grouped) {
+      // Keep groups; merge leaves between them.
+      list = [];
+      let run = [];
+      const flush = () => { list.push(...compressRuns(mergeLeaves(run, o.keepEdges), result, o.style)); run = []; };
+      for (const n of nodes) {
+        // A repeat that boils down to one run of plain stitches reads better flat: (p1) 16 times → p16.
+        const collapses = n.kind === 'group' && !n.cluster && n.times != null && (mergeLeaves(flatten([n]), o.keepEdges).length === 1 || !samePasses(n, result, o));
+        const oneRun = n.kind === 'group' && n.chartLabel && n.times != null && mergeLeaves(flatten(n.iterations.flat()), o.keepEdges).length === 1;
+        if (oneRun) { flush(); list.push({ kind: 'leaf', chartref: true, labelOnly: true, text: n.chartLabel + ':' }, ...mergeLeaves(flatten(n.iterations.flat()), o.keepEdges)); }
+        else if (n.kind === 'group' && (n.chartLabel || (!collapses && (n.cluster || n.times == null || (n.times > 1 && !n.flat))))) { flush(); list.push(n); }
+        else if (n.kind === 'group') run.push(...flatten([n]));
+        else run.push(n);
+      }
+      flush();
+    } else {
+      list = mergeLeaves(flatten(nodes), o.keepEdges);
+    }
+    const segs = [];
+    for (const n of list) {
+      if (n.kind === 'group') {
+        const inner = renderNodes(n.iterations[0] || [], result, { ...o, grouped: true });
+        const innerText = joinSegs(inner);
+        let text;
+        if (n.cluster) text = `(${innerText}) ${locText(n.cluster, result, o.style, true)}`;
+        else if (n.times == null) text = `(${innerText}) ${repText(n.rep)}`;
+        else text = `(${innerText}) ${n.times} ${plural(n.times, 'time')}`;
+        const bare = n.chartLabel && n.times === 1;
+        if (bare) text = innerText;
+        if (n.chartLabel) text = `${n.chartLabel}: ${text}`;
+        segs.push({ text, cls: 'group', inner, times: n.times, label: n.chartLabel ? n.chartLabel + ':' : null, bare });
+      } else {
+        segs.push(leafSeg(n, result, o.style));
+      }
+    }
+    return segs;
+  }
+
+  /** Join segments: a chart label ("Chart A row 1:") runs straight into what follows. */
+  function sepAfter(seg) { return seg && seg.cls === 'chartref' && /:$/.test(seg.text) ? ' ' : ', '; }
+  function joinSegs(segs) { return segs.map((s, i) => s.text + (i < segs.length - 1 ? sepAfter(s) : '')).join(''); }
+
+  function chartToPhrase(to) {
+    const ord = k => { const v = k % 100; return k + (v >= 11 && v <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][k % 10] || 'th'); };
+    return to === 'last' ? 'to the last marker' : to === 'next' ? 'to the next marker' : !to || to === 'end' ? 'to the end' : `to the ${ord(+to)} marker`;
+  }
+
+  function repText(rep) {
+    if (!rep) return '';
+    if (rep.mode === 'chartto') return 'repeat ' + chartToPhrase(rep.to);
+    if (rep.mode === 'last') return `repeat to the last ${rep.n} st${rep.n === 1 ? '' : 's'}`;
+    return 'repeat to the end';
+  }
+
+  function fillText(fill, words) {
+    if (fill && fill.marker) {
+      const mk = fill.lastMarker ? 'the last marker' : words ? 'the next marker' : 'marker';
+      return fill.last ? `to ${fill.last} ${plural(fill.last, 'st')} before ${mk}` : `to ${mk}`;
+    }
+    if (!fill || !fill.last) return words ? 'to the end' : 'to end';
+    return `to last ${fill.last} ${plural(fill.last, 'st')}`;
+  }
+
+  function leafSeg(n, result, style) {
+    const words = style === 'words';
+    if (n.unknown) return { text: n.text, cls: 'unknown', key: null };
+    if (n.remark) return { text: `(${n.text})`, cls: 'remark', key: null };
+    if (n.chartref && n.labelOnly) return { text: n.text, cls: 'chartref', key: null };
+    if (n.chartref) {
+      const to = n.to ? ' ' + chartToPhrase(n.to) : '';
+      const where = !n.where ? '' : n.to ? ` (${n.where})` : /^(?:each|both)\b/.test(n.where) ? ` on ${n.where}` : ` on the ${n.where.replace(/^the\s+/, '')}`;
+      return { text: `Chart ${n.chart}${n.row ? ' row ' + n.row : ''}${to}${where}`, cls: 'chartref', key: null };
+    }
+    if (n.check) return { text: `(${n.text}${n.ok === true ? ' ✓' : n.ok === false ? ' ⚠' : ''})`, cls: 'remark check ' + (n.ok === false ? 'bad' : 'good'), key: null };
+    if (n.craft === 'crochet') return crochetSeg(n, result, words);
+    if (n.unresolved && !n.id) return { text: n.text, cls: 'unresolved' };
+    const id = n.id;
+    const d = id === 'cable' ? null : KNIT[id];
+    const modsAbbr = (n.mods || []).filter(m => m !== 'tbl').map(m => ' ' + m).join('');
+    const modsWords = (n.mods || []).filter(m => m !== 'tbl').map(m => ' ' + KNIT_MODS[m].words).join('');
+    const tblA = (n.mods || []).includes('tbl') ? ' tbl' : '';
+    const tblW = (n.mods || []).includes('tbl') ? ' through the back loop' : '';
+    const cls = clsFor(id) + (n.edge ? ' edge' : '');
+    const key = id === 'cable' ? 'cable:' + n.cable.text : 'k:' + (id === 'ktbl' ? 'k' : id === 'ptbl' ? 'p' : id);
+    let text;
+    if (n.unresolved) {
+      const nm = words ? (d?.words || id) : (id === 'ktbl' ? 'k tbl' : id === 'ptbl' ? 'p tbl' : id === 'bo' ? 'BO' : id);
+      return { text: `${nm} ${fillText(n.fill, words)}`, cls: cls + ' unresolved', key };
+    }
+    const cnt = n.n;
+    if (id === 'cable') {
+      text = words ? `cable ${n.cable.n} ${n.cable.dir} (${n.cable.text})` : n.cable.text;
+      if (cnt > 1) text += ` ${cnt} times`;
+      return { text, cls, key };
+    }
+    if (id === 'k' || id === 'p') text = (words ? `${d.words} ${cnt}` : `${id}${cnt}`) + (n.inclRH ? ' (counting the st already on the right needle)' : '');
+    else if (id === 'ktbl' || id === 'ptbl') text = words ? `${id[0] === 'k' ? 'knit' : 'purl'} ${cnt} through the back loop` : `${id[0]}${cnt} tbl`;
+    else if (id === 'sl') text = words ? `slip ${cnt}${modsWords}` : `sl${cnt}${modsAbbr}`;
+    else if (id === 'bo') text = (words ? `bind off ${cnt}` : `BO ${cnt}`) + (n.fill || n.rhNoted ? '' : rhNote(words));
+    else if (id === 'bo3n') text = (words ? `3-needle bind off ${cnt}` : `3-needle BO ${cnt}`) + (n.rhNoted ? '' : rhNote(words));
+    else if (id === 'spare') text = `put ${cnt} ${plural(cnt, 'st', 'sts')} on a spare needle`;
+    else if (id === 'mvrh') text = 'slip the st on the right needle to the other end of the main needle';
+    else if (id === 'kspare') text = words ? `knit ${cnt} (all the stitches on the spare needle)` : `k${cnt} (all sts on the spare needle)`;
+    else if (id === 'pu') text = `pick up and knit ${cnt} ${plural(cnt, words ? 'stitch' : 'st', words ? 'stitches' : 'sts')}`
+      + (n.where ? ' ' + n.where.replace(/\bchain ([a-z0-9])\b/g, (m, c) => 'Chain ' + c.toUpperCase()).replace(/\bbo\b/g, 'BO') : '');
+    else if (id === 'turn') text = 'turn';
+    else if (id === 'noturn') text = 'don\'t turn';
+    else if (id === 'co') text = words ? `cast on ${cnt}` : `CO ${cnt}`;
+    else {
+      text = (words ? d.words + tblW + modsWords : id + tblA + modsAbbr);
+      if (cnt > 1) text += ` ${cnt} times`;
+    }
+    return { text, cls, key };
+  }
+
+  function rhNote(words) { return words ? ' (1 stitch stays on the right needle)' : ' (1 st stays on right needle)'; }
+
+  function clsFor(id) {
+    const d = KNIT[id];
+    if (!d) return id === 'cable' ? 'cable' : '';
+    if (d.zero) return 'marker';
+    const net = d.faces.length - d.consumes - (d.removes || 0);
+    if (id === 'yo') return 'inc yo';
+    if (net > 0) return 'inc';
+    if (net < 0 || id === 'bo') return 'dec';
+    if (id === 'p' || id === 'ptbl') return 'purl';
+    return 'knit';
+  }
+
+  function cName(id, result, words) {
+    const d = CROCHET[id];
+    if (!d) return id;
+    const uk = result.terms === 'uk';
+    return words ? (uk ? d.ukWords : d.usWords) : (uk ? d.uk : d.us);
+  }
+
+  function locText(loc, result, style, isCluster) {
+    const words = style === 'words';
+    const st = words ? 'stitch' : 'st', sts = words ? 'stitches' : 'sts';
+    switch (loc.kind) {
+      case 'next': return loc.n === 1 ? `in next ${st}` : `in each of next ${loc.n} ${sts}`;
+      case 'same': return `in same ${st}`;
+      case 'ring': return words ? 'in the magic ring' : 'in ring';
+      case 'fromHook': return `in ${ordinal(loc.n)} ch from hook`;
+      case 'sp': return loc.size ? `in next ch-${loc.size} ${words ? 'space' : 'sp'}` : `in next ${words ? 'chain space' : 'ch-sp'}`;
+      case 'fill': return `in each ${st} ${loc.last ? `to last ${loc.last} ${plural(loc.last, st, sts)}` : (words ? 'to the end' : 'to end')}`;
+      default: return '';
+    }
+  }
+
+  function crochetSeg(n, result, words) {
+    const name = cName(n.id, result, words);
+    const st = words ? 'stitch' : 'st', sts = words ? 'stitches' : 'sts';
+    const mods = (n.mods || []).map(m => words ? (m === 'blo' ? ' in back loop only' : ' in front loop only') : ' ' + m).join('');
+    const key = 'c:' + n.id;
+    const cls = ['inc'].includes(n.id) ? 'inc' : (['dec', 'sc2tog', 'hdc2tog', 'dc2tog', 'dc3tog'].includes(n.id) ? 'dec' : (n.id === 'ch' || n.id === 'sk' ? 'chain' : (['turn', 'fo', 'join', 'ring'].includes(n.id) ? 'marker' : 'knit')));
+    if (n.unresolved) {
+      const last = n.fill ? n.fill.last : n.loc?.last;
+      return { text: `${name}${mods} in each ${st} ${last ? `to last ${last} ${plural(last, st, sts)}` : 'to end'}`, cls: cls + ' unresolved', key };
+    }
+    let text;
+    switch (n.id) {
+      case 'turn': case 'fo': text = name; break;
+      case 'ring': text = words ? 'make a magic ring' : 'magic ring'; break;
+      case 'join': text = words ? `slip stitch into the first stitch to join` : `join (${cName('slst', result)} in first ${st})`; break;
+      case 'ch':
+        text = `${name} ${n.n}`;
+        if (n.turning) text += words ? ' (turning chain; does not count as a stitch)' : ' (turning ch, doesn\'t count as a st)';
+        else if (n.countsAs) text += ` (counts as first ${cName(n.countsAs, result, words) || n.countsAs})`;
+        break;
+      case 'sk': text = n.n === 1 ? `${name} next ${st}` : `${name} next ${n.n} ${sts}`; break;
+      case 'inc': {
+        const sc = cName('sc', result, words);
+        text = words ? (n.n === 1 ? `increase (2 ${sc} in next stitch)` : `increase in each of next ${n.n} stitches (2 ${sc} in each)`)
+                     : (n.n === 1 ? 'inc' : `inc in each of next ${n.n} sts`);
+        break;
+      }
+      case 'dec': case 'sc2tog': case 'hdc2tog': case 'dc2tog': case 'dc3tog':
+        text = n.n === 1 ? name : `${name} ${n.n} times`;
+        break;
+      default: {
+        const per = n.per || 1;
+        const loc = n.loc;
+        const prefix = per > 1 ? `${per} ${name}` : name;
+        text = `${prefix}${mods} ${locText(loc, result, words ? 'words' : 'abbr')}`;
+      }
+    }
+    return { text, cls, key };
+  }
+
+  function rowLabel(e, result) {
+    const word = e.isRound ? 'Rnd' : 'Row';
+    if (e.label && e.label !== 'Next') return e.label;
+    if (e.prefix && e.num != null) return `${e.prefix} ${word.toLowerCase()} ${e.num}`;
+    if (e.num == null) return e.label === 'Next' ? `Next ${e.isRound ? 'rnd' : 'row'}` : word;
+    return `${word} ${e.num}`;
+  }
+
+  /** The key: only the abbreviations this pattern uses, in a sensible order. */
+  function buildKey(result) {
+    const out = [];
+    const uk = result.terms === 'uk';
+    const order = [...result.used];
+    const rank = k => k.startsWith('g:') ? 3 : k.startsWith('m:') || k.startsWith('x:') ? 2 : 1;
+    order.sort((a, b) => rank(a) - rank(b));
+    for (const k of order) {
+      const [type, id] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)];
+      const before = out.length;
+      if (type === 'k' && KNIT[id]) out.push({ abbr: KNIT[id].abbr || (id === 'bo' ? 'BO' : id === 'co' ? 'CO' : id), def: KNIT[id].def });
+      else if (type === 'm' && KNIT_MODS[id]) out.push({ abbr: id, def: KNIT_MODS[id].def });
+      else if (type === 'cable') {
+        const m = id.match(/(\d+)\/(\d+)\s*(R|L)/i);
+        const c = m ? { n: +m[1] + +m[2], dir: m[3].toUpperCase() === 'L' ? 'front' : 'back' }
+                    : { n: +(id.match(/\d+/) || [4])[0], dir: /[fl]$/i.test(id) ? 'front' : 'back' };
+        out.push({ abbr: id, def: cableDef(c) + (/^t/i.test(id) || /p/i.test(id.replace(/^\d\/\d\s*/, '').slice(1)) ? ' (Twist or purl crosses vary between patterns; check your pattern\'s notes.)' : '') });
+      }
+      else if (type === 'c' && CROCHET[id]) {
+        const d = CROCHET[id];
+        let def = d.def;
+        const name = uk ? d.uk : d.us, full = uk ? d.ukWords : d.usWords;
+        if (d.alt) def += ' ' + (uk ? d.alt.uk : d.alt.us) + '.';
+        const lead = full !== name && !def.toLowerCase().startsWith(full.toLowerCase()) ? `${cap(full)}. ` : '';
+        out.push({ abbr: name, def: lead + def });
+      }
+      else if (type === 'x' && CROCHET_EXTRA[id]) out.push({ abbr: { st: 'st', blo: 'blo', flo: 'flo', chsp: 'ch-sp', fromHook: '…from hook', turning: 'turning ch' }[id], def: CROCHET_EXTRA[id].def });
+      else if (type === 'g' && GENERAL[id]) out.push({ abbr: id === 'rnd' ? 'Rnd' : id === 'edge' ? 'edge sts' : id, def: GENERAL[id].def });
+      if (out.length > before) out[out.length - 1].id = k;
+    }
+    return out;
+  }
+
+  function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : s; }
+
+  function checkText(e) {
+    if (e.ok === true) return `✓ The pattern says you should have ${e.n} sts now. That matches my count.`;
+    if (e.ok === false) return `⚠ The pattern says you should have ${e.n} sts now, but I count ${e.have}.`;
+    return `The pattern says you should have ${e.n} sts now.`;
+  }
+
+  /** Plain-text version for copying. */
+  function toText(result, opts = {}) {
+    const lines = [];
+    for (const e of result.entries) {
+      if (e.kind === 'heading') lines.push('', e.text);
+      else if (e.kind === 'note') lines.push(e.text);
+      else if (e.kind === 'warning') lines.push('⚠ ' + e.text);
+      else if (e.kind === 'castOn') lines.push(e.raw || (e.ring ? 'Make a magic ring.' : e.foundation ? `Chain ${e.n}.` : `Cast on ${e.n} sts.`));
+      else if (e.kind === 'check') lines.push(checkText(e));
+      else if (e.kind === 'until') lines.push(`Repeat ${e.round ? 'Rnds' : 'Rows'} ${e.a}–${e.b} ${e.text}.`);
+      else if (e.kind === 'row') {
+        const segs = renderRow(e, result, opts);
+        const side = e.isRound || result.craft === 'crochet' || !e.side ? '' : ` (${e.side})`;
+        const count = e.count != null ? ` (${e.count} sts)` : '';
+        const rep = e.repeat ? `   [repeat ${e.repeat.iter} of ${e.repeat.total}]` : '';
+        lines.push(`${rowLabel(e, result)}${side}: ${joinSegs(segs)}${count}${rep}`);
+        (e.howto || []).forEach(h => lines.push('   ℹ ' + h));
+        e.warnings.forEach(w => lines.push('   ⚠ ' + w));
+      }
+    }
+    if (result.assumptions.length) {
+      lines.push('', 'NOTES');
+      result.assumptions.forEach(a => lines.push('• ' + a));
+    }
+    const key = buildKey(result);
+    if (key.length) {
+      lines.push('', 'ABBREVIATIONS');
+      key.forEach(k => lines.push(`${k.abbr}: ${k.def}`));
+    }
+    return lines.join('\n').trim();
+  }
+
+  const api = { sepAfter, chartToText, GRID_SYMBOLS, sortPattern, renderRow, buildKey, toText, rowLabel, checkText, parseInstruction, detectCraft, detectTerms };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.StitchSort = api;
+})(typeof window !== 'undefined' ? window : globalThis);
