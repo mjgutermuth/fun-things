@@ -371,6 +371,19 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
     if (e.kind === 'note') return el('li', 'note' + (e.directive ? ' directive' : '') + (e.reference ? ' reference' : ''), e.text);
     if (e.kind === 'check') return el('li', 'note check ' + (e.ok === false ? 'bad' : 'good'), StitchSort.checkText(e));
     if (e.kind === 'warning') return el('li', 'note warn', e.text);
+    if (e.kind === 'figures') {
+      // The pattern's own numbers at this point, side by side; a ✓ where my count agrees.
+      const li = el('li', 'figures');
+      e.items.forEach(t => {
+        const fig = el('span', 'fig' + (t.ok === true ? ' good' : t.ok === false ? ' bad' : ''));
+        fig.appendChild(el('span', 'fig-l', t.label));
+        fig.appendChild(el('span', 'fig-v', t.value));
+        if (t.ok === true) { fig.appendChild(el('span', 'fig-ok', '✓')); fig.title = 'Matches my count'; }
+        if (t.ok === false) fig.appendChild(el('span', 'fig-ok', `⚠ I count ${t.have}`));
+        li.appendChild(fig);
+      });
+      return li;
+    }
     if (e.kind === 'castOn') return el('li', 'note start', e.raw || (e.ring ? 'Make a magic ring.' : e.foundation ? `Chain ${e.n}.` : `Cast on ${e.n} sts.`));
     if (e.kind === 'until') {
       const w = e.round ? 'Rnds' : 'Rows';

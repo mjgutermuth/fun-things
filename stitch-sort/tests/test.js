@@ -369,7 +369,10 @@ Body length:\t12.5 (32)\t13.5 (34.3)\t15 (38) in. (cm)
   assert.equal(r.entries.find(e => e.kind === 'castOn').n, 44);
   assert.equal(rows(t, { size: 1 })[0], 'Set-up row (RS): k22, pm, k22 (44 sts)');
   const notes = r.entries.filter(e => e.kind === 'note').map(e => e.text);
-  assert.ok(notes.includes('Body length: 13.5 in. (34.3 cm)'));
+  const figs = r.entries.filter(e => e.kind === 'figures').flatMap(e => e.items.map(t => `${t.label}: ${t.value}`));
+  assert.ok(figs.includes('Body length: 13.5 in. (34.3 cm)'));
+  // The table lines whose numbers went into the set-up row don't show again.
+  assert.ok(!figs.some(f => /part/.test(f)) && !notes.some(n => /part/.test(n)));
   assert.ok(notes.includes('...then K 6 rnds...'));
 });
 
@@ -490,7 +493,13 @@ test('template + chart: rows written out with the chart repeated between the edg
     const r = result(raglan, { size: 2 });
     assert.equal(r.info.title, 'Kids’ (basic, seamless, top-down) Raglan Sweater');
     assert.deepEqual(r.info.fields.map(f => f.label), ['Designer', 'Sizes', 'Yarn', 'Finished measurements', 'Needles', 'Notions', 'Gauge', 'Abbreviations']);
-    assert.ok(r.entries.some(e => e.kind === 'note' && e.text === 'CO before marker: 9 sts'));
+    assert.ok(r.entries.some(e => e.kind === 'figures' && e.items.some(t => t.label === 'CO before marker' && t.value === '9 sts')));
+    const r8 = result(raglan, { size: 3 });
+    assert.ok(r8.entries.some(e => e.kind === 'castOn' && e.raw === 'CO 60 sts (using Needle A)'), 'lead-in folded into the cast-on');
+    assert.ok(!r8.entries.some(e => e.kind === 'note' && /^(?:R shoulder|Neck back|L shoulder) \d+ sts$/.test(e.text)), 'used table lines hidden');
+    const cp = r8.entries.find(e => e.kind === 'figures' && e.items.some(t => t.label === 'St count'));
+    assert.deepEqual(cp.items.map(t => t.label), ['Total rows since CO', 'St count', 'Each shoulder', 'Neck back', 'Each side of neck front']);
+    assert.equal(cp.items[1].ok, true);
     assert.ok(!r.entries.some(e => /Raglan Sweater ~|©/.test(e.text || '')), 'running footer dropped');
   });
   if (ocean) test('[private] oceanborn PDF: two columns read in order, every row 35 sts, no warnings', () => {

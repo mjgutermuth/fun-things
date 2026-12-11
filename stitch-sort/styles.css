@@ -83,7 +83,7 @@ input[type=number] { width: 5.5rem; }
 /* Carbona for content: anything the user types, and anything the app writes back for them to read
    (rows, counts, notes, warnings, the key, PDF messages). Labnote stays for titles, labels, buttons and hints. */
 textarea, input[type=number], input[type=text], .chart-name,
-.instr, .count, .note, .warn, .howto, .notes li, .key dt, .key dd, .pdf-status, .info-about, .info-fields dd {
+.instr, .count, .note, .warn, .howto, .notes li, .key dt, .key dd, .pdf-status, .info-about, .info-fields dd, .figures {
     font-family: var(--content-font);
 }
 select:focus, input:focus, textarea:focus { outline: none; border-color: var(--purple); }
@@ -235,6 +235,15 @@ footer { text-align: center; color: var(--faint); font-size: 0.7rem; padding: 2.
 .note.directive { font-style: normal; color: var(--ink); background: #f7f5fc; border-radius: 8px; margin: 0.5rem 0; padding-left: 0.9rem; }
 .note.reference { font-size: 0.7rem; }
 .note.check { font-style: normal; font-weight: 700; }
+/* The pattern's own numbers ("Each shoulder: 22 sts") as one compact strip of chips. */
+.figures { display: flex; flex-wrap: wrap; gap: 0.35rem; padding: 0.5rem 0.4rem 0.6rem 2.9rem; font-size: 0.75rem; }
+.fig { display: inline-flex; align-items: baseline; gap: 0.35rem; padding: 0.2rem 0.55rem; border: 1px solid var(--line); border-radius: 999px; background: #fff; }
+.fig-l { color: var(--muted); }
+.fig-v { font-weight: 700; color: var(--ink); }
+.fig.good { border-color: var(--inc); }
+.fig.good .fig-ok { color: var(--inc); font-weight: 700; }
+.fig.bad { border-color: var(--warn); }
+.fig.bad .fig-ok { color: var(--warn); font-weight: 700; }
 .note.check.good { color: var(--inc); }
 .note.check.bad { color: var(--warn); }
 #sizeSeg { flex-wrap: wrap; }

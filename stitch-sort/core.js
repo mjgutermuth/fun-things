@@ -1241,7 +1241,11 @@
         if (/\bremove\s+(?:all\s+)?(?:the\s+)?markers?\b/i.test(line)) sec.items.push({ type: 'clearMarkers' });
         continue;
       }
-      const check = parseCheck(line);
+      let check = parseCheck(line);
+      // A table's "St count: 112 total sts" is a check too, but only where there are rows to count;
+      // in a section of directions ("inc every 3 rnds") I can't count, so it would only cry wolf.
+      const sc = line.match(/^(?:st(?:itch)?\s+count|total\s+(?:sts|stitches))(?:\s+total)?\s*:?\s*(\d+)\s*(?:total\s+)?(?:sts|stitches)\.?$/i);
+      if (check == null && sc && sec.items.some(x => x.type === 'rowdef' || x.type === 'next' || x.type === 'repeat')) check = +sc[1];
       sec.items.push({ type: 'note', text: line });
       if (/\bremove\s+(?:all\s+)?(?:the\s+)?markers?\b/i.test(line)) sec.items.push({ type: 'clearMarkers' });
       if (check != null) sec.items.push({ type: 'check', n: check, text: line });
@@ -1884,20 +1888,58 @@
   }
 
   /**
+   * Repeats spelled out over two lines, as size-table patterns do:
+   *   "Repeat rows 1 and 2 until the neck back rise is almost complete."
+   *   "Repeats of rows 1 and 2: 3 repeats"
+   * → "Repeat rows 1–2 3 more times (until …)". "More": you've already worked them once, and the
+   * pattern's own totals ("Total rows since CO: 10") only add up that way.
+   * Also "K row 1 once more." → "Repeat row 1 once more."
+   */
+  function linkRepeatCounts(lines) {
+    const out = [...lines];
+    const COUNT = /^repeats?\s+of\s+(?:rows?|rnds?|rounds?)\s+(\d+)\s*(?:and|&|-|–|—|to|through)\s*(\d+)\s*:?\s*(\d+)\s*(?:repeats?|times)?\.?$/i;
+    for (let i = 0; i < out.length; i++) {
+      const once = out[i].match(/^(?:k|knit|p|purl|work)\s+((?:rows?|rnds?|rounds?)\s+\d+(?:\s*(?:and|-|–)\s*\d+)?)\s+(once|twice)\s+more\.?$/i);
+      if (once) { out[i] = `Repeat ${once[1]} ${once[2]} more.`; continue; }
+      const rep = parseRepeatLine(out[i]);
+      if (!rep || !rep.spec || rep.spec.mode !== 'until' || rep.a == null) continue;
+      for (let j = i + 1; j <= i + 3 && j < out.length; j++) {
+        const m = out[j].match(COUNT);
+        if (m && +m[1] === rep.a && +m[2] === rep.b) {
+          const word = /^(?:rnds?|rounds?)/i.test(out[i].replace(/^\S+\s+/, '')) ? 'Rnds' : 'Rows';
+          out[i] = `Repeat ${word} ${rep.a}–${rep.b} ${m[3]} more times (${rep.spec.text.replace(/\.$/, '')}).`;
+          out.splice(j, 1);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * Counts the pattern names in a table ("R shoulder  12 sts", "Neck back: 32 sts"), used in rows as
    * "p (R shoulder sts)" or "k across neck back sts" → "p12", "k32".
    */
   function applyNamedCounts(text) {
     const names = new Map();
-    for (const l of text.split('\n')) {
+    const lines = text.split('\n');
+    lines.forEach((l, i) => {
       const m = l.trim().match(/^([A-Za-z][A-Za-z ]{1,30}?):?\s+(\d+)\s+sts\.?$/);
       // The first time a name is given is the one the rows right after it mean ("Neck back 32", later "Neck back: 42").
-      if (m && !/^(?:co|cast on|st count|total|now|you)/i.test(m[1]) && !names.has(m[1].toLowerCase())) names.set(m[1].toLowerCase(), +m[2]);
-    }
+      if (m && !/^(?:co|cast on|st count|total|now|you)/i.test(m[1]) && !names.has(m[1].toLowerCase().replace(/\s+/g, ' ')))
+        names.set(m[1].toLowerCase().replace(/\s+/g, ' '), { n: +m[2], line: i });
+    });
     if (!names.size) return text;
     const alt = [...names.keys()].sort((a, b) => b.length - a.length).map(n => n.replace(/\s+/g, '\\s+')).join('|');
-    return text.replace(new RegExp(`\\b([kp])\\s*(?:\\(\\s*|across\\s+(?:the\\s+)?)(${alt})\\s+sts\\s*\\)?`, 'gi'),
-      (m, st, name) => `${st}${names.get(name.toLowerCase().replace(/\s+/g, ' '))}`);
+    const used = new Set();
+    const re = new RegExp(`\\b([kp])\\s*(?:\\(\\s*|across\\s+(?:the\\s+)?)(${alt})\\s+sts\\s*\\)?`, 'gi');
+    const out = lines.map(l => l.replace(re, (m, st, name) => {
+      const key = name.toLowerCase().replace(/\s+/g, ' ');
+      used.add(names.get(key).line);
+      return `${st}${names.get(key).n}`;
+    }));
+    // Once its number is written into the row, the table line has done its job.
+    return out.filter((l, i) => !used.has(i)).join('\n');
   }
 
   function sortPattern(text, opts = {}) {
@@ -1911,7 +1953,8 @@
     const terms = craft === 'crochet' ? (!opts.terms || opts.terms === 'auto' ? detectTerms(text) : opts.terms) : null;
     const prepared = prepareLines(text, craft);
     const { skipped } = prepared;
-    const { info, rest: lines } = extractInfo(prepared.lines, craft);
+    const { info, rest } = extractInfo(prepared.lines, craft);
+    const lines = linkRepeatCounts(rest);
     const program = buildProgram(lines, craft);
     const progRows = program.filter(p => p.type === 'row');
     const joinHint = /\bjoin\b[^.]*\bin\s+the\s+round\b/i.test(text);
@@ -2188,8 +2231,63 @@
       });
     }
 
+    result.entries = tidyNotes(result.entries);
     collectUsed(result);
     return result;
+  }
+
+  // "Each shoulder: 22 sts", "Total rows since CO: 10 rows", "Straight knitting distance: 1 in. (2.5 cm)"
+  const FIGURE = /^([A-Za-z][^:]{0,60}?)\s*:\s*(\d[\d.,½¼¾⅓⅔]*\s*(?:(?:-|–)\s*\d+\s*)?(?:total\s+)?(?:sts|stitches|rows?|rnds?|rounds?|inc\s+rnds?|times|repeats?|in\.?|inches|cm|yards|yds|meters|m)\b[^:]*)$/i;
+
+  function figureOf(e) {
+    if (e.kind !== 'note' || e.directive || e.reference) return null;
+    const m = e.text.trim().replace(/\.$/, '').match(FIGURE);
+    if (!m || m[2].length > 40 || m[1].split(/\s+/).length > 8) return null;
+    if (/^(?:step|row|rnd|round|note|size)\b/i.test(m[1])) return null;
+    return { label: m[1].trim(), value: m[2].trim() };
+  }
+
+  /**
+   * The pattern's tables of numbers ("Each shoulder: 22 sts", "St count: 112 total sts") become one
+   * compact "figures" entry, with my count checked against theirs; a cast-on's lead-in sentence
+   * ("Using Needle A, CO for working the neck back rise.") folds into the cast-on.
+   */
+  function tidyNotes(entries) {
+    const out = [];
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const nx = entries[i + 1];
+      if (e.kind === 'note' && !e.directive && nx && nx.kind === 'castOn' && nx.raw
+          && /\b(?:CO|cast\s+on)\b/i.test(e.text) && !/\d/.test(e.text) && e.text.length < 120) {
+        const how = e.text.replace(/,?\s*\b(?:CO|cast\s+on)\b.*$/i, '').trim();
+        out.push({ ...nx, raw: nx.raw.replace(/\.$/, '') + (how ? ` (${how[0].toLowerCase() + how.slice(1)})` : '') });
+        i++;
+        continue;
+      }
+      const f = figureOf(e);
+      if (!f) { out.push(e); continue; }
+      const items = [];
+      let j = i;
+      for (; j < entries.length; j++) {
+        const x = entries[j];
+        const fx = figureOf(x);
+        if (fx) { items.push(fx); continue; }
+        if (x.kind === 'check' && items.length) {
+          const n = String(x.n);
+          const it = items.slice().reverse().find(t => t.value.match(/\d+/)[0] === n) || items[items.length - 1];
+          Object.assign(it, { ok: x.ok, have: x.have, n: x.n });
+          continue;
+        }
+        break;
+      }
+      out.push({ kind: 'figures', items });
+      i = j - 1;
+    }
+    return out;
+  }
+
+  function figuresText(e) {
+    return e.items.map(t => `${t.label}: ${t.value}${t.ok === true ? ' ✓' : t.ok === false ? ` ⚠ (I count ${t.have})` : ''}`).join(' · ');
   }
 
   function swapImplicitMarkers(nodes) {
@@ -2591,6 +2689,7 @@
       else if (e.kind === 'warning') lines.push('⚠ ' + e.text);
       else if (e.kind === 'castOn') lines.push(e.raw || (e.ring ? 'Make a magic ring.' : e.foundation ? `Chain ${e.n}.` : `Cast on ${e.n} sts.`));
       else if (e.kind === 'check') lines.push(checkText(e));
+      else if (e.kind === 'figures') lines.push(figuresText(e));
       else if (e.kind === 'until') lines.push(`Repeat ${e.round ? 'Rnds' : 'Rows'} ${e.a}–${e.b} ${e.text}.`);
       else if (e.kind === 'row') {
         const segs = renderRow(e, result, opts);
