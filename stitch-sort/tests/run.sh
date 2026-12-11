@@ -3,4 +3,4 @@
 cd "$(dirname "$0")/.."
 if command -v node >/dev/null 2>&1; then exec node tests/test.js; fi
 JSC=/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc
-exec "$JSC" stitches.js core.js tests/test.js
+exec "$JSC" stitches.js core.js pdftext.js tests/test.js

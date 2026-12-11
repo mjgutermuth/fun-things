@@ -104,6 +104,7 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
   $('example').addEventListener('change', () => {
     const k = $('example').value;
     if (!k) return;
+    pdfStatus('');
     state.text = EXAMPLES[k];
     state.castOn = '';
     state.edgeN = k === 'edge' ? 3 : 0;
@@ -112,6 +113,59 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
     $('example').value = '';
     state.size = 0;
     update();
+  });
+
+  // ── PDF upload ──
+  function pdfStatus(msg, kind) {
+    const p = $('pdfStatus');
+    p.textContent = msg || '';
+    p.className = 'pdf-status' + (msg ? '' : ' hidden') + (kind ? ' ' + kind : '');
+  }
+
+  async function openPdf(file) {
+    if (!file) return;
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
+      pdfStatus(`"${file.name}" isn't a PDF.`, 'bad');
+      return;
+    }
+    pdfStatus(`Reading ${file.name}…`);
+    $('pdfBtn').disabled = true;
+    try {
+      const { text, pages, imagePages } = await StitchSortPDF.extract(file);
+      state.text = text;
+      state.castOn = ''; state.size = 0;
+      syncControls();
+      update();
+      let msg = `Read ${pages} page${pages === 1 ? '' : 's'} from ${file.name}. Check the text above against your pattern: PDFs don't always come out in reading order.`;
+      if (imagePages.length) {
+        const where = imagePages.length === 1 ? `Page ${imagePages[0]} has a picture` : `Pages ${imagePages.join(', ')} have pictures`;
+        const how = last && last.craft === 'crochet' ? 'by typing the rows out in the pattern box' : 'by hand under "charts"';
+        msg += ` ${where}. If any of them are charts, they can't be read automatically, but you can enter them ${how}.`;
+      }
+      pdfStatus(msg, imagePages.length ? 'warn' : 'good');
+    } catch (e) {
+      pdfStatus(e instanceof StitchSortPDF.PdfError ? e.message : "Something went wrong reading that PDF.", 'bad');
+      if (!(e instanceof StitchSortPDF.PdfError)) console.error(e);
+    } finally {
+      $('pdfBtn').disabled = false;
+      $('pdfFile').value = '';
+    }
+  }
+
+  $('pdfBtn').addEventListener('click', () => $('pdfFile').click());
+  $('pdfFile').addEventListener('change', () => openPdf($('pdfFile').files[0]));
+  const ta = $('pattern');
+  ta.addEventListener('dragover', e => {
+    if (![...e.dataTransfer.types].includes('Files')) return;
+    e.preventDefault();
+    ta.classList.add('dropping');
+  });
+  ta.addEventListener('dragleave', () => ta.classList.remove('dropping'));
+  ta.addEventListener('drop', e => {
+    ta.classList.remove('dropping');
+    if (!e.dataTransfer.files.length) return;
+    e.preventDefault();
+    openPdf(e.dataTransfer.files[0]);
   });
 
   $('copyBtn').addEventListener('click', async () => {

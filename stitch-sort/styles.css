@@ -16,6 +16,7 @@
     --yo-bg: #e0f5f7;
     --warn: #92400e;
     --warn-bg: #fef3c7;
+    --content-font: 'carbona-variable', system-ui, sans-serif;   /* from typekit */
 }
 
 body {
@@ -79,9 +80,11 @@ select, input[type=number] {
     border: 1.5px solid var(--line); border-radius: 8px; padding: 0.35rem 0.5rem; background: white;
 }
 input[type=number] { width: 5.5rem; }
-/* Anywhere the user types gets Carbona (cleaner for entered text); everything else stays Labnote. */
-textarea, input[type=number], input[type=text], .chart-name {
-    font-family: 'carbona-variable', system-ui, sans-serif;
+/* Carbona for content: anything the user types, and anything the app writes back for them to read
+   (rows, counts, notes, warnings, the key, PDF messages). Labnote stays for titles, labels, buttons and hints. */
+textarea, input[type=number], input[type=text], .chart-name,
+.instr, .count, .note, .warn, .howto, .notes li, .key dt, .key dd, .pdf-status {
+    font-family: var(--content-font);
 }
 select:focus, input:focus, textarea:focus { outline: none; border-color: var(--purple); }
 
@@ -90,6 +93,14 @@ textarea {
     font-size: 0.8rem; line-height: 1.6; color: var(--ink);
     border: 1.5px solid var(--line); border-radius: 10px; padding: 0.8rem; background: #fdfcff;
 }
+
+textarea.dropping { border-color: var(--purple); border-style: dashed; background: #f7f5fc; }
+
+.pdf-status { margin-top: 0.5rem; font-size: 0.7rem; line-height: 1.5; color: var(--muted); }
+.pdf-status.good { color: var(--purple); }
+.pdf-status.warn { color: var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 0.4rem 0.6rem; }
+.pdf-status.bad { color: #b91c1c; background: #fee2e2; border-radius: 8px; padding: 0.4rem 0.6rem; }
+.chip-btn:disabled { opacity: 0.5; cursor: wait; }
 
 /* ── settings ── */
 .settings { margin-top: 1rem; display: flex; flex-direction: column; gap: 0.7rem; }
@@ -139,7 +150,7 @@ textarea {
 .rep { font-size: 0.65rem; color: var(--muted); background: #f4f4f5; padding: 0.1rem 0.45rem; border-radius: 999px; }
 
 .row-body { display: flex; align-items: baseline; gap: 0.75rem; padding-left: 2.5rem; }
-.instr { flex: 1; font-size: 0.9rem; line-height: 1.85; font-family: 'carbona-variable', system-ui, sans-serif; }
+.instr { flex: 1; font-size: 0.9rem; line-height: 1.85; }
 .count { font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
 
 .st { padding: 0.05rem 0.2rem; border-radius: 4px; }

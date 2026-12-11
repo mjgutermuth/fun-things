@@ -30,6 +30,9 @@
         <section class="card input-card">
             <div class="card-head">
                 <label for="pattern" class="card-title">your pattern</label>
+                <div class="actions">
+                <button type="button" class="chip-btn" id="pdfBtn">open a pdf</button>
+                <input type="file" id="pdfFile" accept="application/pdf,.pdf" hidden>
                 <select id="example" aria-label="Load an example">
                     <option value="">try an example…</option>
                     <option value="lace">knit: lace scarf</option>
@@ -38,13 +41,17 @@
                     <option value="blanket">crochet: rows</option>
                     <option value="ami">crochet: amigurumi ball</option>
                 </select>
+                </div>
             </div>
             <textarea id="pattern" spellcheck="false" placeholder="Paste the written pattern here, e.g.
 
 Cast on 24 sts.
 Row 1 (RS): k2, *p2, k2; rep from * to end.
 Row 2: work as established.
-Repeat rows 1–2 three more times."></textarea>
+Repeat rows 1–2 three more times.
+
+…or drop a PDF here."></textarea>
+            <p class="pdf-status hidden" id="pdfStatus" role="status"></p>
 
             <div class="settings">
                 <div class="setting hidden" id="sizeSetting">
@@ -150,6 +157,7 @@ Repeat rows 1–2 three more times."></textarea>
 
     <script src="stitches.js"></script>
     <script src="core.js"></script>
+    <script src="pdftext.js"></script>
     <script src="app.js"></script>
 </body>
 </html>

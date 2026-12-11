@@ -2,6 +2,7 @@
 // or with macOS's built-in:  stitch-sort/tests/run.sh
 const isNode = typeof require !== 'undefined';
 const S = isNode ? require('../core.js') : globalThis.StitchSort;
+const PDF = isNode ? require('../pdftext.js') : globalThis.StitchSortPDF;
 const log = isNode ? console.log : print;
 const assert = {
   equal(a, b, msg) { if (a !== b) throw new Error((msg ? msg + ': ' : '') + `\n      got:  ${JSON.stringify(a)}\n      want: ${JSON.stringify(b)}`); },
@@ -364,6 +365,26 @@ test('flat rows then rounds: each row\'s own word decides', () => {
   const r = rows(t);
   assert.equal(r[1], 'Row 2 (WS): k2, p2 (4 sts)');   // flat: turned, so k↔p and order reversed
   assert.equal(r[3], 'Rnd 2: k2, p2 (4 sts)');        // round: same as before
+});
+
+log('pdf text');
+
+const it = (str, x, y, w, h = 10) => ({ str, transform: [h, 0, 0, h, x, y], width: w, height: h });
+
+test('pdf: pieces on one baseline join into a line, top to bottom', () => {
+  const lines = PDF.itemsToLines([
+    it('Row 2:', 0, 680, 30), it('purl.', 34, 680, 22),
+    it('Row 1 (RS):', 0, 700, 50), it('k2,', 54, 700.5, 15), it('p2.', 72, 699.6, 15),
+  ]);
+  assert.deepEqual(lines, ['Row 1 (RS): k2, p2.', 'Row 2: purl.']);
+});
+
+test('pdf: touching pieces (font changes mid-word) are not split', () => {
+  assert.deepEqual(PDF.itemsToLines([it('k2', 0, 100, 10), it('tog', 10.5, 100, 15), it(', yo', 26, 100, 18)]), ['k2tog, yo']);
+});
+
+test('pdf: blank items are dropped', () => {
+  assert.deepEqual(PDF.itemsToLines([it(' ', 0, 100, 3), it('Cast on 24 sts.', 0, 80, 70)]), ['Cast on 24 sts.']);
 });
 
 log('crochet');
