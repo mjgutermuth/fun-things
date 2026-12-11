@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Crimson+Pro:ital,wght@0,400;0,600;1,400&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,600;1,400&display=swap');
 
 /* ── RESET & BASE ── */
 * {
@@ -23,7 +23,7 @@
 }
 
 body {
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     background: var(--bg);
     color: var(--text);
     min-height: 100vh;
@@ -56,8 +56,10 @@ textarea { resize: none; }
 .back-link:hover { color: var(--text-dim); }
 
 .input-header h1 {
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 2.5rem;
-    font-weight: 700;
+    font-weight: 800;
     background: linear-gradient(135deg, #60a5fa, #a78bfa, #4ecdc4);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
@@ -105,7 +107,7 @@ textarea { resize: none; }
     border: 1px solid var(--border);
     border-radius: 8px;
     color: var(--text);
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     font-size: 0.85rem;
     line-height: 1.65;
     padding: 1rem;
@@ -164,7 +166,7 @@ textarea { resize: none; }
     border: 1px solid var(--border);
     border-radius: 6px;
     color: var(--text);
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     font-size: 0.8rem;
     padding: 0.6rem 0.75rem;
     outline: none;
@@ -179,9 +181,10 @@ textarea { resize: none; }
     margin: 0 auto;
     background: var(--accent);
     color: var(--bg);
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 1rem;
-    font-weight: 700;
+    font-weight: 500;
     border: none;
     border-radius: 8px;
     padding: 0.9rem 2.5rem;
@@ -211,14 +214,15 @@ textarea { resize: none; }
 .topbar-center { flex: 1; text-align: center; }
 
 .topbar-btn {
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.75rem;
     border-radius: 6px;
     padding: 0.45rem 0.9rem;
     border: none;
     transition: opacity 0.15s, background 0.15s;
 }
-.topbar-btn.primary  { background: var(--accent); color: var(--bg); font-weight: 700; }
+.topbar-btn.primary  { background: var(--accent); color: var(--bg); font-weight: 500; }
 .topbar-btn.secondary{ background: var(--bg-surface); color: var(--text-dim); }
 .topbar-btn.ghost    { background: transparent; color: var(--text-muted); border: 1px solid var(--border); }
 .topbar-btn:hover    { opacity: 0.85; }
@@ -232,7 +236,7 @@ textarea { resize: none; }
 }
 
 .brief-content {
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     font-size: 0.8rem;
     color: var(--text-dim);
     line-height: 1.7;
@@ -343,7 +347,7 @@ textarea { resize: none; }
     color: var(--text);
     white-space: pre-wrap;
     word-break: break-word;
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     cursor: text;
 }
 
@@ -423,7 +427,8 @@ textarea { resize: none; }
     border-radius: 5px;
     background: transparent;
     color: var(--text-muted);
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.7rem;
     text-align: left;
     transition: all 0.15s;
@@ -460,7 +465,7 @@ textarea { resize: none; }
     border: 1px solid var(--border);
     border-radius: 5px;
     color: var(--text);
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     font-size: 0.75rem;
     padding: 0.45rem 0.6rem;
     outline: none;
@@ -524,7 +529,8 @@ textarea { resize: none; }
 }
 
 .tag-btn {
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.65rem;
     padding: 0.3rem 0.5rem;
     border-radius: 4px;
@@ -559,7 +565,8 @@ textarea { resize: none; }
 }
 
 .beat-btn {
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.65rem;
     padding: 0.35rem 0.6rem;
     border-radius: 4px;
@@ -586,7 +593,7 @@ textarea { resize: none; }
     border: 1px solid var(--border);
     border-radius: 6px;
     color: var(--text);
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     font-size: 0.75rem;
     line-height: 1.6;
     padding: 0.6rem;
@@ -625,7 +632,7 @@ textarea { resize: none; }
 .booth-brief-bar {
     font-size: 0.72rem;
     color: #4a6080;
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
     flex: 1;
     white-space: nowrap;
     overflow: hidden;
@@ -641,7 +648,8 @@ textarea { resize: none; }
 }
 
 .booth-util-btn {
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.7rem;
     padding: 0.35rem 0.75rem;
     border-radius: 5px;
@@ -677,7 +685,8 @@ textarea { resize: none; }
 }
 
 .booth-line-num {
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.65rem;
     color: #2d4060;
 }
@@ -689,15 +698,14 @@ textarea { resize: none; }
 }
 
 .booth-tag {
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.6rem;
     padding: 1px 7px;
     border-radius: 100px;
     border: 1px solid currentColor;
     opacity: 0.7;
     font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
 }
 
 .booth-tag.dim { color: #4a6080; }
@@ -737,11 +745,10 @@ textarea { resize: none; }
 }
 .booth-setup-key {
     flex: 0 0 6.5rem;
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.62rem;
     color: #3a5070;
-    text-transform: uppercase;
-    letter-spacing: 0.12em;
 }
 .booth-setup-val {
     font-family: 'Crimson Pro', Georgia, serif;
@@ -809,7 +816,7 @@ textarea { resize: none; }
 
 .booth-line-notes {
     margin-top: 0.65rem;
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     font-size: 0.72rem;
     color: #4a6080;
     font-style: italic;
@@ -832,11 +839,10 @@ textarea { resize: none; }
     background: #2a4060;
 }
 .booth-beat-label {
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.58rem;
     color: #2a4060;
-    text-transform: uppercase;
-    letter-spacing: 0.2em;
     flex-shrink: 0;
 }
 .booth-beat-vibe {
@@ -846,18 +852,19 @@ textarea { resize: none; }
     color: #4a7090;
 }
 .booth-beat-intention {
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     font-size: 0.75rem;
     color: #6a5acd;
     opacity: 0.8;
 }
 .booth-beat-color {
-    font-family: 'Space Mono', monospace;
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
     font-size: 0.72rem;
     color: #6a80a0;
 }
 .booth-beat-prototype {
-    font-family: 'Space Mono', monospace;
+    font-family: 'carbona-variable', system-ui, sans-serif;
     font-size: 0.75rem;
     color: #c084fc;
     opacity: 0.8;

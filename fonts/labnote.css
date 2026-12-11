@@ -1,0 +1,8 @@
+/* Labnote (by melifonts). Link this from any page: <link rel="stylesheet" href="../fonts/labnote.css">
+   then use font-family: 'Labnote', system-ui, sans-serif. */
+@font-face {
+    font-family: 'Labnote';
+    src: local('Labnote'), url('Labnote.ttf') format('truetype');
+    font-weight: 400 500;
+    font-display: swap;
+}

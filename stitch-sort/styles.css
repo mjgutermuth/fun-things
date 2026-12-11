@@ -18,16 +18,8 @@
     --warn-bg: #fef3c7;
 }
 
-/* Labnote (by melifonts), served from the repo's fonts/ folder so everyone sees it. */
-@font-face {
-    font-family: 'Labnote';
-    src: local('Labnote'), url('../fonts/Labnote.ttf') format('truetype');
-    font-weight: 400 500;
-    font-display: swap;
-}
-
 body {
-    font-family: 'Labnote', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    font-family: 'Labnote', system-ui, -apple-system, 'Segoe UI', sans-serif;   /* from ../fonts/labnote.css */
     color: var(--ink);
     min-height: 100vh;
     background: linear-gradient(135deg, #fef6e4 0%, #fff1f8 50%, #e8f4f8 100%);
@@ -46,6 +38,9 @@ button { cursor: pointer; font-family: inherit; }
 }
 .back-link:hover { color: var(--ink); }
 h1 {
+    font-family: 'recursive-mono-casual-static', ui-monospace, monospace;
+    font-style: italic;
+    font-weight: 800;
     font-size: 2.4rem;
     background: linear-gradient(135deg, var(--pink), var(--purple), var(--teal));
     -webkit-background-clip: text; background-clip: text;
