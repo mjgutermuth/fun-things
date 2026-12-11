@@ -10,44 +10,81 @@
   const PDFJS_VERSION = '4.10.38';
   const PDFJS_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/build/`;
 
+  /** Group pieces into printed lines by baseline (superscripts and mixed fonts wobble a little). */
+  function groupLines(pieces) {
+    const lines = [];
+    for (const p of [...pieces].sort((a, b) => b.y - a.y || a.x - b.x)) {
+      const cur = lines[lines.length - 1];
+      if (cur && Math.abs(cur.y - p.y) <= Math.max(cur.h, p.h) * 0.5) cur.items.push(p);
+      else lines.push({ y: p.y, h: p.h, items: [p] });
+    }
+    return lines;
+  }
+
+  /** One printed line as text. A wide gap (a key beside the rows, a table) splits it into separate lines. */
+  function lineTexts(line) {
+    const out = [];
+    let cur = '', end = null;
+    for (const it of line.items.sort((a, b) => a.x - b.x)) {
+      const gap = end == null ? 0 : it.x - end;
+      if (end != null && gap > it.h * 2.5) { out.push(cur); cur = ''; }
+      else if (end != null && !/\s$/.test(cur) && !/^\s/.test(it.str) && gap > it.h * 0.15) cur += ' ';
+      cur += it.str;
+      end = it.x + it.w;
+    }
+    out.push(cur);
+    return out;
+  }
+
   /**
-   * Rebuild printed lines from pdf.js text items.
-   * Items carry their position in transform[4] (x) and transform[5] (y, from the bottom).
+   * Where a two-column page splits: an x near the middle that (almost) no text crosses,
+   * with several lines of text on each side. null for a single-column page.
    */
-  function itemsToLines(items) {
+  function findGutter(pieces, width) {
+    if (pieces.length < 10) return null;
+    let best = null;
+    for (let x = Math.round(width * 0.3); x <= width * 0.7; x++) {
+      const crossing = pieces.filter(p => p.x < x - 0.5 && p.x + p.w > x + 0.5).length;
+      if (!best || crossing < best.crossing) best = { crossing, from: x, to: x };
+      else if (crossing === best.crossing && x === best.to + 1) best.to = x;
+    }
+    if (!best || best.crossing > pieces.length * 0.1 || best.to - best.from < 6) return null;
+    const g = (best.from + best.to) / 2;
+    const sideLines = side => groupLines(pieces.filter(side)).length;
+    if (sideLines(p => p.x + p.w <= g) < 3 || sideLines(p => p.x >= g) < 3) return null;
+    return g;
+  }
+
+  /**
+   * Rebuild printed lines from pdf.js text items, in reading order.
+   * Items carry their position in transform[4] (x) and transform[5] (y, from the bottom).
+   * On a two-column page, each stretch between full-width lines is read left column first.
+   */
+  function itemsToLines(items, pageWidth) {
     const pieces = items
       .filter(it => it.str && it.str.trim())
       .map(it => {
         const h = Math.abs(it.height || (it.transform && it.transform[3]) || 10);
         return { str: it.str, x: it.transform[4], y: it.transform[5], w: it.width || 0, h };
-      })
-      .sort((a, b) => b.y - a.y || a.x - b.x);
+      });
+    const width = pageWidth || Math.max(0, ...pieces.map(p => p.x + p.w));
+    const g = findGutter(pieces, width);
+    const lines = groupLines(pieces);
+    if (g == null) return lines.flatMap(lineTexts).map(tidy).filter(Boolean);
 
-    const lines = [];
-    for (const p of pieces) {
-      const cur = lines[lines.length - 1];
-      // Same printed line if the baselines are close (superscripts and mixed fonts wobble a little).
-      if (cur && Math.abs(cur.y - p.y) <= Math.max(cur.h, p.h) * 0.5) cur.items.push(p);
-      else lines.push({ y: p.y, h: p.h, items: [p] });
-    }
-
-    // A wide gap on one baseline means separate columns (a chart key beside the rows, a table):
-    // those become separate lines rather than one run-on line.
     const out = [];
+    let left = [], right = [];
+    const flush = () => { out.push(...left, ...right); left = []; right = []; };
     for (const line of lines) {
-      const its = line.items.sort((a, b) => a.x - b.x);
-      let cur = '', end = null;
-      for (const it of its) {
-        const gap = end == null ? 0 : it.x - end;
-        if (end != null && gap > it.h * 2.5) { out.push(cur); cur = ''; }
-        else if (end != null && !/\s$/.test(cur) && !/^\s/.test(it.str) && gap > it.h * 0.15) cur += ' ';
-        cur += it.str;
-        end = it.x + it.w;
-      }
-      out.push(cur);
+      if (line.items.some(p => p.x < g - 0.5 && p.x + p.w > g + 0.5)) { flush(); out.push(...lineTexts(line)); continue; }
+      const l = line.items.filter(p => p.x < g), r = line.items.filter(p => p.x >= g);
+      if (l.length) left.push(...lineTexts({ ...line, items: l }));
+      if (r.length) right.push(...lineTexts({ ...line, items: r }));
     }
-    return out.map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    flush();
+    return out.map(tidy).filter(Boolean);
   }
+  const tidy = s => s.replace(/\s+/g, ' ').trim();
 
   let libPromise = null;
   function loadLib() {
@@ -85,7 +122,7 @@
     for (let n = 1; n <= doc.numPages; n++) {
       const page = await doc.getPage(n);
       const content = await page.getTextContent();
-      pageTexts.push(itemsToLines(content.items).join('\n'));
+      pageTexts.push(itemsToLines(content.items, page.getViewport({ scale: 1 }).width).join('\n'));
       try {
         const ops = await page.getOperatorList();
         if (ops.fnArray.some(f => IMG.has(f))) imagePages.push(n);

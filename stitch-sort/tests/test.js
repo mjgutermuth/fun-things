@@ -326,6 +326,36 @@ test('pattern info: a pattern that opens with a plain note keeps it as a note', 
   assert.equal(r.info, null);
 });
 
+test('purl cables (C4R.p, C4L.p) and "C4L x 2"', () => {
+  const t = `Cast on 16 sts.
+Row 1 (RS): p2, C4L.p, C4R.p, p2, k4.
+Row 2 (WS): work as established (knitting the knit sts and purling the purl sts) to last 4 sts, p4.
+Row 3: C4L x 2, p4, k4.`;
+  const out = rows(t);
+  assert.equal(out[0], 'Row 1 (RS): p2, c4l.p, c4r.p, p2, k4 (16 sts)');
+  // WS works RS sts 16→5 as they face (k4 → p4, the p sts of p2 + c4r.p → k4, c4r.p's and c4l.p's k sts → p4), then the written p4.
+  assert.equal(out[1], 'Row 2 (WS): p4, k4, p8 (16 sts)');
+  assert.match(out[2], /^Row 3 \(RS\): (?:c4l, c4l|\(c4l\) 2 times), p4, k4 \(16 sts\)$/);
+  assert.ok(!S.sortPattern(t).entries.some(e => e.warnings && e.warnings.length));
+});
+
+test('pattern info: Techniques / Abbreviations / Reading charts fields; another "Label :" ends the info', () => {
+  const t = `Yarn :
+DK weight, 120 m.
+Techniques used :
+Simple cables
+Abbreviations :
+– RS : right side
+– C4R.p : cable 4 right purl
+Cast-on and set-up :
+Cast-on 12 sts.
+Row 1: knit.`;
+  const r = result(t);
+  assert.deepEqual(r.info.fields.map(f => f.label), ['Yarn', 'Techniques', 'Abbreviations']);
+  assert.deepEqual(r.info.fields[2].items, ['RS : right side', 'C4R.p : cable 4 right purl']);
+  assert.ok(r.entries.some(e => e.kind === 'heading' && e.text === 'Cast-on and set-up'));
+});
+
 test('junk lines (chart numbers, key, page footer) are skipped and reported', () => {
   const r = result(MESSY);
   assert.equal(r.skipped.length, 9);
@@ -390,6 +420,29 @@ test('template + chart: rows written out with the chart repeated between the edg
       }
     });
   } catch (e) { /* no private fixtures here */ }
+})();
+
+// Optional: pdf.js text items from real PDFs (tests/private/*.pdf.json), run through the PDF line builder.
+(function () {
+  const readText = isNode ? f => require('fs').readFileSync(require('path').join(__dirname, f), 'utf8') : f => read('tests/' + f);
+  const pdfText = f => JSON.parse(readText(f)).map(p => PDF.itemsToLines(p.items, p.width).join('\n')).join('\n');
+  let ocean = null, hito = null;
+  try { ocean = pdfText('private/oceanborn.pdf.json'); } catch (e) { /* optional */ }
+  try { hito = pdfText('private/hitofude.pdf.json'); } catch (e) { /* optional */ }
+  if (ocean) test('[private] oceanborn PDF: two columns read in order, every row 35 sts, no warnings', () => {
+    const r = result(ocean);
+    const rr = r.entries.filter(e => e.kind === 'row');
+    assert.equal(rr.length, 8);
+    rr.forEach(e => { assert.deepEqual(e.warnings, [], S.rowLabel(e, r)); assert.equal(e.count, 35, S.rowLabel(e, r)); });
+    assert.deepEqual(r.info.fields.map(f => f.label), ['Yarn', 'Needles', 'Gauge', 'Sizes', 'Notions', 'Techniques', 'Abbreviations', 'Reading charts']);
+    assert.ok(r.entries.some(e => e.kind === 'heading' && e.text === 'Seaming'));
+  });
+  if (hito) test('[private] hitofude PDF: sizes named, Chart A read, schematic dropped', () => {
+    const r = result(hito);
+    assert.deepEqual(r.sizes.labels, ['XS', 'S', 'M', 'L', 'XL', 'XXL']);
+    assert.deepEqual(r.missingCharts, ['B', 'C', 'D', 'E']);
+    assert.ok(!r.entries.some(e => /BACK NECK|a a 86cm|36¼/.test(e.text || '')));
+  });
 })();
 
 test('construction step: spare needle, 3-needle BO, knit the spare sts', () => {
@@ -467,6 +520,25 @@ test('pdf: blank items are dropped', () => {
 test('pdf: a wide gap on one baseline splits into separate lines (side-by-side columns)', () => {
   assert.deepEqual(PDF.itemsToLines([it('k on RS, p on WS', 0, 100, 80), it('ROW 1: K3, k2tog.', 200, 100, 90)]),
     ['k on RS, p on WS', 'ROW 1: K3, k2tog.']);
+});
+
+test('pdf: a two-column page reads the left column, then the right', () => {
+  const items = [];
+  for (let i = 0; i < 6; i++) {
+    items.push(it(`left line ${i + 1}`, 57, 700 - i * 14, 200));
+    items.push(it(`right line ${i + 1}`, 305, 700 - i * 14, 200));
+  }
+  items.push(it('A full-width title that crosses the middle of the page', 57, 740, 480));
+  const lines = PDF.itemsToLines(items, 595);
+  assert.equal(lines[0], 'A full-width title that crosses the middle of the page');
+  assert.deepEqual(lines.slice(1, 4), ['left line 1', 'left line 2', 'left line 3']);
+  assert.equal(lines[7], 'right line 1');
+});
+
+test('pdf: a single-column page is not split', () => {
+  const items = [];
+  for (let i = 0; i < 12; i++) items.push(it('Some running text that goes right across the page width', 57, 700 - i * 14, 480));
+  assert.equal(PDF.itemsToLines(items, 595).length, 12);
 });
 
 log('crochet');

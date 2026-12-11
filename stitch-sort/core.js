@@ -121,7 +121,11 @@
     s = s.replace(/\bp(?:url)?\s+(?:the\s+)?p(?:url)?s\s+(?:and|&)\s+k(?:nit)?\s+(?:the\s+)?k(?:nit)?s/g, ' §est ');
     s = s.replace(/\bwork(?:ing)?\s+(?:even\s+)?(?:(?:all\s+)?(?:the\s+)?(?:rem\s+)?sts\s+)?(?:as\s+(?:established|est\b|set|they\s+(?:appear|present\s+themselves|face\s+you))|in\s+(?:established\s+|est\s+)?(?:patt(?:ern)?|rib(?:bing)?)(?:\s+as\s+(?:established|set))?)/g, ' §est ');
     s = s.replace(/\b(?:in\s+patt(?:ern)?\s+)?as\s+(?:established|set)\b/g, ' §est ');
+    // "work as established (knitting the knit sts and purling the purl sts) to last 7 sts": the aside only explains §est.
+    s = s.replace(/§est\s*\(\s*(?:k|p|knit|purl)[a-z]*\b[^)]*\)/g, '§est');
 
+    s = s.replace(/\b([ct]\d+[fblr])\.p\b/g, '$1p');   // "c4r.p": the dot isn't a full stop
+    s = s.replace(/\b([ct]\d+[fblr]p?)\s*x\s*(\d+)\b/g, '($1) x$2');
     s = s.replace(/\bmaker\b/g, 'marker')
       .replace(/\b([kp]fb)\s*(\d+)\b/g, '$1 x$2');
     // Directions that aren't stitches: "keep markers in place", "using basic rows repeat method", "ending with row 16 of chart b and row 8 of chart a".
@@ -222,6 +226,13 @@
     if ((m = s.match(/^§est\s*(?:(§end)|§last(\d+)|(?:over\s+)?(\d+)\s*sts?)?/))) {
       if (m[3]) return { op: { type: 'estab', n: +m[3] }, len: m[0].length };
       return { op: { type: 'estab', fill: { last: m[2] ? +m[2] : 0 } }, len: m[0].length };
+    }
+    // Purl cables: "C4R.p" = k2, then p2 from the cable needle; "C4L.p" = p2, then k2 from the cable needle.
+    if ((m = s.match(/^(c|t)(\d+)(f|b|l|r)\.?p(?![a-z0-9])/))) {
+      const n = +m[2], dir = (m[3] === 'f' || m[3] === 'l') ? 'front' : 'back';
+      const half = Math.floor(n / 2), other = n - half;
+      const faces = dir === 'back' ? [...Array(other).fill('k'), ...Array(half).fill('p')] : [...Array(other).fill('p'), ...Array(half).fill('k')];
+      return { op: { type: 'st', id: 'cable', cable: { text: `${m[1]}${m[2]}${m[3]}.p`, n, dir, purl: true, faces }, n: 1 }, len: m[0].length };
     }
     // Cables: c4f, c6b, t3f, 2/2 rc, 2/2 lpc
     if ((m = s.match(/^(c|t)(\d+)(f|b|l|r)(?![a-z])/))) {
@@ -613,11 +624,18 @@
     if (/^\S{1,12}\s*(?:…|\.{2,3})\s*\S/.test(l)) return 'abbreviation list';
     // A schematic's measurement table: mostly numbers and one-letter labels.
     const toks = l.split(' ');
-    if (toks.length >= 8 && toks.filter(t => /^[\d.,¼½¾"”'’]+(?:cm|mm|in)?$|^[a-z]$|^X*[SML]$|^XX*L$/i.test(t)).length / toks.length >= 0.6) return 'measurements';
+    const isNum = t => /^[\d.,¼½¾⅛⅜⅝⅞"”'’]+(?:cm|mm|in)?$/i.test(t) && /[\d¼½¾⅛⅜⅝⅞]/.test(t);
+    const isSize = t => /^(?:X*[SML]|\d?X+L|X+S)$/.test(t);
+    const tableish = t => isNum(t) || /^[a-z]$/i.test(t) || isSize(t);
+    if (toks.length >= 8 && toks.filter(tableish).length / toks.length >= 0.6) return 'measurements';
+    // Schematic labels: "a a 86cm", "8¾ d d 24 e", "36¼ 41 43¼", "XL XXL", "34” b RIGHT SLEEVE"
+    // (Not instructions: no stitch-like "p2" / "C4R", no ordinary words like "wide".)
+    if (toks.length <= 8 && !/[.:]$/.test(l) && !parseHeader(l) && !/^(?:rows?|rnds?|rounds?)\b/i.test(l) && !/[a-z]\d/i.test(l) && !/\b[a-z]{3,}\b/.test(l)
+      && ((toks.some(isNum) && toks.filter(tableish).length / toks.length >= 0.5) || toks.every(isSize))) return 'measurements';
     if (l.length < 40 && /\bon\s+(?:rs|ws|right\s+side|wrong\s+side)\b/i.test(l) && !/:/.test(l)) return 'chart key';
     if (/^(?:no\s+stitch|pattern\s+repeat|repeat|key|legend|chart\s+key|stitch\s+key|rs|ws)$/i.test(l)) return 'chart key';
     // A stitch name sitting alone on a line, outside any row, is a chart key entry.
-    if (l.length <= 20 && !/[.:]$/.test(l) && /^[a-z0-9 ,&\/-]+$/i.test(l)) {
+    if (l.length <= 20 && !/[.:]$/.test(l) && /^[a-z0-9 ,&\/-]+$/i.test(l) && !/\b[a-z]{3,}(?:ed|ing)\b/i.test(l)) {
       const ops = parseInstruction(l, craft, 'us');
       if (ops.length && ops.length <= 3 && ops.every(o => o.type === 'st')) return 'chart key';
     }
@@ -644,6 +662,9 @@
     ['Gauge', /gauge|tension/],
     ['Skill level', /skill\s+level|difficulty|level/],
     ['Designer', /designer|designed\s+by/],
+    ['Techniques', /techniques?(?:\s+used)?|skills?(?:\s+used|\s+needed)?/],
+    ['Reading charts', /reading\s+(?:the\s+)?charts?|how\s+to\s+read\s+(?:the\s+)?charts?|chart\s+notes?/],
+    ['Abbreviations', /abbreviations?|abbrev\.?|glossary/],
   ];
   const INFO_LABEL_SRC = INFO_FIELDS.map(([, re]) => re.source).join('|');
   const INFO_START = new RegExp(`^(${INFO_LABEL_SRC})\\s*:\\s*`, 'i');
@@ -663,10 +684,16 @@
    * a plain note keeps it. Stops at the first section heading, row, or cast-on.
    */
   function extractInfo(lines, craft) {
-    let end = 0;
+    // "Cast-on and set-up :", "Headband :": a label we don't know starts the instructions.
+    const LABEL = /^([A-Z][A-Za-z-]*(?:\s+[A-Za-z-]+){0,4})\s*:/;
+    let end = 0, inAbbr = false;
     while (end < lines.length) {
       const l = lines[end];
       if (parseHeader(l) || parseCastOn(l, craft) || (isHeadingLine(l) && !INFO_START.test(l)) || /^notes?\s*:/i.test(l)) break;
+      const lm = l.match(LABEL);
+      if (INFO_START.test(l)) inAbbr = /^(?:abbrev|glossary)/i.test(l);
+      // In an abbreviation list "RS : right side" is an entry, not a new section.
+      else if (lm && !(inAbbr && !/\s/.test(lm[1]) && lm[1].length <= 8)) break;
       end++;
     }
     const head = lines.slice(0, end).flatMap(l => l.split(INFO_SPLIT));
@@ -680,21 +707,23 @@
         const label = infoLabel(m[1]);
         const value = l.slice(m[0].length).trim();
         field = info.fields.find(f => f.label === label);
-        if (field) field.value += ' ' + value;
-        else info.fields.push(field = { label, value });
-      } else if (/^(?:instructions|pattern|directions|method)\.?$/i.test(l)) {
-        // a lone "Instructions" between the info and the rows
+        if (!field) info.fields.push(field = { label, lines: [] });
+        if (value) field.lines.push(value);
+      } else if (/^(?:instructions|pattern|directions|method|notes?|description|about)\.?$/i.test(l)) {
+        // a lone "Instructions" or "Notes" between parts of the info
       } else if (field) {
-        field.value += ' ' + l;   // "Shown here in col. French Grey…" carries on the yarn line
+        field.lines.push(l);   // "Shown here in col. French Grey…" carries on the yarn line
       } else if (i === 0 && l.length <= 80 && !/[.!?]$/.test(l)) {
         info.title = l;
       } else {
         info.about.push(l);
       }
     });
+    info.fields = info.fields.filter(f => f.lines.length);
     info.fields.forEach(f => {
-      f.value = f.value.replace(/\s+/g, ' ').trim();
-      f.items = infoItems(f.label, f.value);
+      f.value = f.lines.join(' ').replace(/\s+/g, ' ').trim();
+      // Each printed line is its own item, then split further where it makes sense.
+      f.items = (f.label === 'Sizes' && sizeTable(f.value)) ? infoItems(f.label, f.value) : f.lines.flatMap(l => infoItems(f.label, l));
       // What the sizes measure ("Bust"), shown next to the label rather than as an item.
       const t = f.label === 'Sizes' && sizeTable(f.value);
       f.of = t && t.what ? t.what.toLowerCase() : null;
@@ -775,13 +804,15 @@
         return m ? [x] : splitTopLevel(x.replace(/\.$/, ''), /\s*,\s*(?:and\s+)?/);
       });
     }
-    return items.map(x => x.replace(/^[,;:]\s*/, '').trim()).filter(Boolean);
+    return items.map(x => x.replace(/^[,;:–—-]\s*/, '').trim()).filter(Boolean);
   }
 
   /** Clean pasted text into logical lines: re-join PDF line wraps, drop chart/page junk. */
   function prepareLines(text, craft) {
-    const raw = text.replace(/\r/g, '').split('\n')
-      .map(l => l.replace(/^[\s●•▪◦■□►➢✓✔]+/, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const src = text.replace(/\r/g, '').split('\n').filter(l => l.replace(/^[\s●•▪◦■□►➢✓✔–—-]+/, '').trim());
+    // A line that starts with a bullet ("•", or a dash and a space) is its own list item.
+    const bullet = src.map(l => /^\s*(?:[●•▪◦■□►➢✓✔]|[–—-]\s)/.test(l));
+    const raw = src.map(l => l.replace(/^[\s●•▪◦■□►➢✓✔]+/, '').replace(/^[–—-]\s+/, '').replace(/\s+/g, ' ').trim());
     // A chart key printed beside the written rows ends up glued to their front:
     // "k on RS, p on WS ROW 1: K3, …" → "ROW 1: K3, …"
     const keyPrefixes = [];
@@ -791,13 +822,26 @@
       if (m && parseHeader(m[2]) && junkKind(m[1], craft) === 'chart key') { keyPrefixes.push(m[1]); raw[i] = m[2]; }
     });
     // Diagram labels ("Fold", "3 needle BO") are short lines that sit among other junk.
-    const junk = raw.map(l => !!junkKind(l, craft));
+    const kinds = raw.map(l => junkKind(l, craft));
+    const junk = kinds.map(Boolean);
     const labelish = l => l.length <= 20 && !/[.:;,]$/.test(l) && l.split(' ').length <= 3 && !parseHeader(l) && !isHeadingLine(l + ' X');
     for (let changed = true; changed;) {
       changed = false;
       raw.forEach((l, i) => {
         if (!junk[i] && labelish(l) && (junk[i - 1] || junk[i + 1])) { junk[i] = true; changed = true; }
       });
+    }
+    // Capitalised schematic labels ("BACK NECK", "SEAM", "RIGHT FRONT") look like headings, so only drop a
+    // run of them when it sits among measurement lines: junk on both sides, or two or more after one.
+    const capLabel = l => l.length <= 15 && /^[A-Z][A-Z ]*$/.test(l) && l.split(' ').length <= 2;
+    for (let i = 0; i < raw.length; i++) {
+      if (junk[i] || !capLabel(raw[i])) continue;
+      let j = i;
+      while (j + 1 < raw.length && !junk[j + 1] && capLabel(raw[j + 1])) j++;
+      const before = kinds[i - 1] === 'measurements' || (junk[i - 1] && kinds.slice(Math.max(0, i - 3), i).includes('measurements'));
+      const after = kinds[j + 1] === 'measurements';
+      if ((before && after) || ((before || after) && j > i)) for (let k = i; k <= j; k++) junk[k] = true;
+      i = j;
     }
     const terminal = l => /[.!?:]["”')\]]?$/.test(l);
     const lines = [], skipped = [...keyPrefixes];
@@ -815,8 +859,11 @@
           i = j - 1;
         }
         const next = raw[i + 1];
+        if (bullet[i + 1]) break;
         if (parseHeader(next) || (isHeadingLine(next) && !/^[A-Z]+\.?$/.test(next))) break;
         if (INFO_START.test(next) || /^(?:Cast on|CO)\s+\d/.test(next)) break;
+        if (/^[A-Z][A-Za-z-]*(?:\s+[A-Za-z-]+){0,4}\s*:$/.test(next)) break;          // "Headband :" on its own
+        if (parseHeader(l) && /^[A-Z][a-z]/.test(next) && !/,$/.test(l)) break;       // row, then "Bind-off all sts…"
         const wrapped = l.length >= 50 || /[,;\-–(]$/.test(l) || (/^[a-z]/.test(next) && !junkKind(next, craft));
         if (!wrapped) break;
         l = /[a-z]-$/.test(l) ? l.slice(0, -1) + next : l + ' ' + next;
@@ -1068,7 +1115,7 @@
       if (co) { sec.items.push({ type: 'castOn', ...co, raw: line }); continue; }
       if (isHeadingLine(line) || (line.length < 40 && /:$/.test(line))) {
         newSection(line.replace(/:$/, ''));
-        sec.items.push({ type: 'heading', text: line.replace(/:$/, '') });
+        sec.items.push({ type: 'heading', text: line.replace(/\s*:$/, '') });
         continue;
       }
       const dir = parseDirective(line);
@@ -1551,7 +1598,7 @@
   }
 
   function runKnit(it, ctx) {
-    const def = it.id === 'cable' ? { consumes: it.cable.n, faces: Array(it.cable.n).fill('k') } : KNIT[it.id];
+    const def = it.id === 'cable' ? { consumes: it.cable.n, faces: it.cable.faces || Array(it.cable.n).fill('k') } : KNIT[it.id];
     const leaf = (n) => ({ kind: 'leaf', craft: 'knit', id: it.id, n, mods: it.mods || [], cable: it.cable, where: it.where });
 
     // Markers
@@ -2359,9 +2406,12 @@
       else if (type === 'm' && KNIT_MODS[id]) out.push({ abbr: id, def: KNIT_MODS[id].def });
       else if (type === 'cable') {
         const m = id.match(/(\d+)\/(\d+)\s*(R|L)/i);
+        const dot = id.match(/^[ct](\d+)([fblr])\.?p$/i);   // "c4r.p": we know exactly how it's worked
         const c = m ? { n: +m[1] + +m[2], dir: m[3].toUpperCase() === 'L' ? 'front' : 'back' }
-                    : { n: +(id.match(/\d+/) || [4])[0], dir: /[fl]$/i.test(id) ? 'front' : 'back' };
-        out.push({ abbr: id, def: cableDef(c) + (/^t/i.test(id) || /p/i.test(id.replace(/^\d\/\d\s*/, '').slice(1)) ? ' (Twist or purl crosses vary between patterns; check your pattern\'s notes.)' : '') });
+                : dot ? { n: +dot[1], dir: /[fl]/i.test(dot[2]) ? 'front' : 'back', purl: true }
+                : { n: +(id.match(/\d+/) || [4])[0], dir: /[fl]$/i.test(id) ? 'front' : 'back' };
+        const vague = !dot && (/^t/i.test(id) || /p/i.test(id.replace(/^\d\/\d\s*/, '').slice(1)));
+        out.push({ abbr: id, def: cableDef(c) + (vague ? ' (Twist or purl crosses vary between patterns; check your pattern\'s notes.)' : '') });
       }
       else if (type === 'c' && CROCHET[id]) {
         const d = CROCHET[id];

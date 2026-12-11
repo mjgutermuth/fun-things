@@ -116,7 +116,13 @@
     const half = Math.floor(c.n / 2);
     const other = c.n - half;
     const side = c.dir === 'front' ? 'in front of' : 'behind';
-    return `Cable over ${c.n} stitches. Slip ${half} stitch${half === 1 ? '' : 'es'} onto a cable needle and hold it ${side} the work. Knit ${other} from the left needle, then knit the ${half} from the cable needle.`;
+    const sts = `${half} stitch${half === 1 ? '' : 'es'}`;
+    if (c.purl) {
+      // "C4R.p": k2, then p2 from the cable needle. "C4L.p": p2, then k2 from the cable needle.
+      const [first, second] = c.dir === 'back' ? ['Knit', 'purl'] : ['Purl', 'knit'];
+      return `Cable over ${c.n} stitches with a purl background. Slip ${sts} onto a cable needle and hold it ${side} the work. ${first} ${other} from the left needle, then ${second} the ${half} from the cable needle.`;
+    }
+    return `Cable over ${c.n} stitches. Slip ${sts} onto a cable needle and hold it ${side} the work. Knit ${other} from the left needle, then knit the ${half} from the cable needle.`;
   }
 
   // ── CROCHET ──
