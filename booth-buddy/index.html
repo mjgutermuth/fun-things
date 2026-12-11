@@ -40,6 +40,29 @@
                 </div>
             </div>
 
+            <!-- The setup -->
+            <div class="setup-block">
+                <div class="setup-heading">the setup <span class="setup-sub">— intention drives everything</span></div>
+                <div class="setup-grid">
+                    <div class="input-group">
+                        <label for="setup-who">who am I?</label>
+                        <input type="text" id="setup-who" class="setup-input" placeholder="a nurse who's seen it all, a farmer turned lender..." autocomplete="off" />
+                    </div>
+                    <div class="input-group">
+                        <label for="setup-toWhom">who am I talking to?</label>
+                        <input type="text" id="setup-toWhom" class="setup-input" placeholder="my girlfriend who's a mom..." autocomplete="off" />
+                    </div>
+                    <div class="input-group">
+                        <label for="setup-why">why am I saying this?</label>
+                        <input type="text" id="setup-why" class="setup-input" placeholder="she deserves something just for her..." autocomplete="off" />
+                    </div>
+                    <div class="input-group">
+                        <label for="setup-prototype">prototype</label>
+                        <input type="text" id="setup-prototype" class="setup-input" placeholder="Judi Dench, Joseph Gordon-Levitt..." autocomplete="off" />
+                    </div>
+                </div>
+            </div>
+
             <button id="prep-btn" class="prep-btn">prep it →</button>
         </main>
     </div>
@@ -49,11 +72,29 @@
         <div class="annotate-topbar">
             <button id="back-to-input" class="topbar-btn secondary">← back</button>
             <div class="topbar-center">
-                <button id="brief-toggle" class="topbar-btn ghost">brief ▾</button>
+                <button id="brief-toggle" class="topbar-btn ghost">setup &amp; brief ▾</button>
             </div>
             <button id="enter-booth" class="topbar-btn primary">enter booth →</button>
         </div>
         <div id="brief-panel" class="brief-panel hidden">
+            <div class="setup-grid compact">
+                <div class="input-group">
+                    <label for="panel-setup-who">who am I?</label>
+                    <input type="text" id="panel-setup-who" class="setup-input" autocomplete="off" />
+                </div>
+                <div class="input-group">
+                    <label for="panel-setup-toWhom">talking to</label>
+                    <input type="text" id="panel-setup-toWhom" class="setup-input" autocomplete="off" />
+                </div>
+                <div class="input-group">
+                    <label for="panel-setup-why">why</label>
+                    <input type="text" id="panel-setup-why" class="setup-input" autocomplete="off" />
+                </div>
+                <div class="input-group">
+                    <label for="panel-setup-prototype">prototype</label>
+                    <input type="text" id="panel-setup-prototype" class="setup-input" autocomplete="off" />
+                </div>
+            </div>
             <pre id="brief-content" class="brief-content"></pre>
         </div>
         <div class="workspace">
@@ -78,6 +119,11 @@
                     </div>
 
                     <div class="sidebar-section">
+                        <div class="sidebar-label">island</div>
+                        <button id="island-toggle" class="beat-toggle island-toggle">mark island</button>
+                    </div>
+
+                    <div class="sidebar-section">
                         <div class="sidebar-label">vibe</div>
                         <input type="text" id="vibe-input" class="anno-input" placeholder="playful, urgent, conspiratorial..." autocomplete="off" />
                     </div>
@@ -85,6 +131,26 @@
                     <div class="sidebar-section">
                         <div class="sidebar-label">intention</div>
                         <input type="text" id="intention-input" class="anno-input" placeholder="reassure her, warn them, challenge him..." autocomplete="off" />
+                    </div>
+
+                    <div class="sidebar-section">
+                        <div class="sidebar-label">prototype</div>
+                        <input type="text" id="prototype-input" class="anno-input" placeholder="Linda Hunt, Sam Elliott..." autocomplete="off" />
+                    </div>
+
+                    <div class="sidebar-section">
+                        <div class="sidebar-label"><span id="color-label">color</span> <span id="color-name" class="color-name"></span></div>
+                        <div id="color-swatches" class="swatch-grid"></div>
+                    </div>
+
+                    <div class="sidebar-section">
+                        <div class="sidebar-label">mic</div>
+                        <div class="tag-row">
+                            <button class="tag-btn mic-btn" data-mic="close">◉ close</button>
+                            <button class="tag-btn mic-btn" data-mic="nominal">○ nominal</button>
+                            <button class="tag-btn mic-btn" data-mic="off-mic">◌ off-mic</button>
+                            <button class="tag-btn mic-btn" data-mic="walk-away">→ walk away</button>
+                        </div>
                     </div>
 
                     <div class="sidebar-section">
@@ -122,6 +188,8 @@
                             <div class="beat-grid">
                                 <button class="beat-btn" data-insert="**" title="arc — lift the operative word">* arc</button>
                                 <button class="beat-btn" data-insert="~~" title="zhoosh — add a little sprinkle">~ zhoosh</button>
+                                <button class="beat-btn" data-insert="{}" title="land it — don't throw it away, it's not over until the last syllable">{ } land it ↘</button>
+                                <button class="beat-btn" data-insert="‹›" title="aside — a whisper or under-the-breath moment">‹ › aside</button>
                             </div>
                         </div>
 

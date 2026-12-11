@@ -123,6 +123,57 @@ textarea { resize: none; }
     opacity: 0.6;
 }
 
+/* the setup (input view + annotate brief panel) */
+.setup-block {
+    margin-bottom: 2rem;
+}
+
+.setup-heading {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin-bottom: 0.9rem;
+}
+.setup-sub {
+    text-transform: none;
+    letter-spacing: 0;
+    font-style: italic;
+    opacity: 0.7;
+}
+
+.setup-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem 1.5rem;
+}
+.setup-grid.compact {
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.75rem;
+    margin-bottom: 0.9rem;
+}
+.setup-grid .input-group label { font-size: 0.65rem; }
+
+@media (max-width: 680px) {
+    .setup-grid,
+    .setup-grid.compact { grid-template-columns: 1fr; }
+}
+
+.setup-input {
+    background: var(--bg-mid);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    font-family: 'Space Mono', monospace;
+    font-size: 0.8rem;
+    padding: 0.6rem 0.75rem;
+    outline: none;
+    transition: border-color 0.15s;
+}
+.setup-input:focus { border-color: var(--accent); }
+.setup-input::placeholder { color: var(--text-muted); opacity: 0.6; }
+.compact .setup-input { font-size: 0.72rem; padding: 0.4rem 0.6rem; background: var(--bg); }
+
 .prep-btn {
     display: block;
     margin: 0 auto;
@@ -176,7 +227,7 @@ textarea { resize: none; }
     background: var(--bg-mid);
     border-bottom: 1px solid var(--border);
     padding: 1rem 1.5rem;
-    max-height: 200px;
+    max-height: 300px;
     overflow-y: auto;
 }
 
@@ -242,6 +293,49 @@ textarea { resize: none; }
 .chip-intention  { color: #a78bfa; }
 .chip-turn       { color: #f59e0b; font-size: 0.58rem; }
 .chip-meta       { color: var(--text-muted); font-size: 0.58rem; }
+.chip-island     { color: #93c5fd; font-size: 0.58rem; }
+.chip-prototype  { color: #f0abfc; }
+.chip-mic        { color: #5eead4; font-size: 0.58rem; }
+.chip-color      { color: var(--text-dim); font-size: 0.58rem; display: inline-flex; align-items: center; }
+
+.line-block.is-island {
+    padding-top: 18px;
+    padding-bottom: 18px;
+}
+
+/* color swatches */
+.swatch-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 5px;
+    vertical-align: middle;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+
+.swatch-grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 6px;
+}
+
+.swatch-btn {
+    aspect-ratio: 1;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
+    transition: transform 0.1s, border-color 0.1s;
+}
+.swatch-btn:hover  { transform: scale(1.12); }
+.swatch-btn.active { border-color: var(--text); transform: scale(1.12); }
+
+.color-name {
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--text-dim);
+    margin-left: 0.25rem;
+}
 
 .line-content {
     font-size: 0.95rem;
@@ -351,6 +445,14 @@ textarea { resize: none; }
 .turn-toggle.active::before { content: '↕ '; }
 .turn-toggle:not(.active)::before { content: '↕ '; }
 
+.island-toggle.active {
+    border-color: #93c5fd;
+    color: #93c5fd;
+    background: rgba(147, 197, 253, 0.08);
+}
+.island-toggle.active::before,
+.island-toggle:not(.active)::before { content: '◯ '; }
+
 /* vibe / intention text input (shared) */
 .anno-input {
     width: 100%;
@@ -398,6 +500,14 @@ textarea { resize: none; }
 }
 .beat-bar-anno.intention {
     color: #a78bfa;
+    font-style: normal;
+}
+.beat-bar-anno.prototype {
+    color: #f0abfc;
+    font-style: normal;
+}
+.beat-bar-anno.color {
+    color: var(--text-dim);
     font-style: normal;
 }
 .beat-bar-sep {
@@ -593,8 +703,50 @@ textarea { resize: none; }
 .booth-tag.dim { color: #4a6080; }
 .booth-tag-turn { color: #d97706; }
 
+.booth-tag-island    { color: #93c5fd; }
+.booth-tag-mic       { color: #5eead4; }
+.booth-tag-prototype { color: #f0abfc; text-transform: none; }
+.booth-tag-vibe      { color: #4a7090; text-transform: none; font-style: italic; }
+.booth-tag-intention { color: #6a5acd; text-transform: none; }
+
 .booth-line.is-turn {
     border-left-color: rgba(245, 158, 11, 0.3);
+}
+
+/* island: give the line room on both sides */
+.booth-line.is-island {
+    margin: 2.25rem 0;
+    padding-top: 2rem;
+    padding-bottom: 2rem;
+    background: rgba(147, 197, 253, 0.03);
+}
+
+/* the setup card */
+.booth-setup {
+    border: 1px solid #1a2540;
+    border-radius: 8px;
+    padding: 1.1rem 1.4rem;
+    margin-bottom: 2rem;
+    display: grid;
+    gap: 0.45rem;
+}
+.booth-setup-row {
+    display: flex;
+    gap: 1rem;
+    align-items: baseline;
+}
+.booth-setup-key {
+    flex: 0 0 6.5rem;
+    font-family: 'Space Mono', monospace;
+    font-size: 0.62rem;
+    color: #3a5070;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+}
+.booth-setup-val {
+    font-family: 'Crimson Pro', Georgia, serif;
+    font-size: 1.2rem;
+    color: #b8c6d8;
 }
 
 .booth-line-text {
@@ -637,6 +789,23 @@ textarea { resize: none; }
     font-weight: 600;
     letter-spacing: 0.02em;
 }
+.mark-land {
+    font-weight: 600;
+    border-bottom: 2px solid #34d399;
+    padding-bottom: 1px;
+}
+.mark-land-arrow {
+    color: #34d399;
+    font-size: 0.75em;
+    margin-left: 2px;
+}
+.mark-aside {
+    font-style: italic;
+    font-size: 0.82em;
+    color: #8aa0bc;
+}
+.mark-aside::before { content: '('; opacity: 0.5; }
+.mark-aside::after  { content: ')'; opacity: 0.5; }
 
 .booth-line-notes {
     margin-top: 0.65rem;
@@ -682,6 +851,17 @@ textarea { resize: none; }
     color: #6a5acd;
     opacity: 0.8;
 }
+.booth-beat-color {
+    font-family: 'Space Mono', monospace;
+    font-size: 0.72rem;
+    color: #6a80a0;
+}
+.booth-beat-prototype {
+    font-family: 'Space Mono', monospace;
+    font-size: 0.75rem;
+    color: #c084fc;
+    opacity: 0.8;
+}
 .booth-beat-sep {
     font-size: 0.6rem;
     color: #2a3a50;
@@ -709,4 +889,12 @@ textarea { resize: none; }
     .mark-arc { text-decoration-color: rgba(0,0,0,0.3); }
     .mark-zhoosh { color: #555; }
     .mark-product { color: #333; }
+    .mark-land { border-bottom-color: #333; }
+    .mark-land-arrow { color: #333; }
+    .mark-aside { color: #666; }
+    .booth-setup { border-color: #ccc; break-inside: avoid; }
+    .booth-setup-key { color: #888; }
+    .booth-setup-val { color: #111; }
+    .booth-line.is-island { background: none; }
+    .swatch-dot { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
