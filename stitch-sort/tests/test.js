@@ -278,6 +278,45 @@ yo ROW 3: K2, k2tog, yo, k1, p2, k1, yo, ssk, k2.`;
   assert.equal(out[2], 'Row 3 (RS): k2, k2tog, yo, k1, p2, k1, yo, ssk, k2 (12 sts)');
 });
 
+test('pattern info: title, blurb and fields come off the top', () => {
+  const t = `Cozy Cardigan by Someone
+A relaxed cardigan worked in one piece.
+SIZES: XS (S, M) FINISHED MEASUREMENTS: Body width 42 (48, 54) cm / 15¼ (17½, 19¾)”
+YARN: Fingering weight, 2 skeins.
+Shown here in col. Grey.
+GAUGE: 20 sts and 32 rows = 10 cm.
+Instructions
+BODY
+Cast on 40 (44, 48) sts.
+Row 1: knit.`;
+  const r = result(t, { size: 1 });
+  assert.equal(r.info.title, 'Cozy Cardigan by Someone');
+  assert.deepEqual(r.info.about, ['A relaxed cardigan worked in one piece.']);
+  assert.deepEqual(r.info.fields.map(f => f.label), ['Sizes', 'Finished measurements', 'Yarn', 'Gauge']);
+  assert.equal(r.info.fields[1].value, 'Body width 48 cm / 17½”');
+  assert.equal(r.info.fields[2].value, 'Fingering weight, 2 skeins. Shown here in col. Grey.');
+  assert.deepEqual(r.info.fields[2].items, ['Fingering weight, 2 skeins.', 'Shown here in col. Grey.']);
+  assert.ok(!r.entries.some(e => e.kind === 'note' && /YARN|relaxed|Instructions/.test(e.text)));
+  assert.equal(r.entries.find(e => e.kind === 'castOn').n, 44);
+});
+
+test('pattern info: notions split into a list, commas inside brackets stay put', () => {
+  const t = `NOTIONS: 5 stitch markers, crochet hook (3.25 mm), spare needle (same size, or smaller), 2 waste yarns. Optional: 1 button (13-15 mm / 1/2~5/8”).
+GAUGE: 20 sts = 10 cm (4”) in Chart A. Or 24 sts = 12 cm (4¾”) - After blocking.
+FINISHED MEASUREMENTS: Body width 42 cm / 15¼” - Refer to the diagram.
+Cast on 12 sts.
+Row 1: knit.`;
+  const f = Object.fromEntries(result(t).info.fields.map(x => [x.label, x.items]));
+  assert.deepEqual(f.Notions, ['5 stitch markers', 'crochet hook (3.25 mm)', 'spare needle (same size, or smaller)', '2 waste yarns', 'Optional: 1 button (13-15 mm / 1/2~5/8”).']);
+  assert.deepEqual(f.Gauge, ['20 sts = 10 cm (4”) in Chart A.', 'Or 24 sts = 12 cm (4¾”)', 'After blocking.']);
+  assert.deepEqual(f['Finished measurements'], ['Body width 42 cm / 15¼”', 'Refer to the diagram.']);
+});
+
+test('pattern info: a pattern that opens with a plain note keeps it as a note', () => {
+  const r = result(MESSY);
+  assert.equal(r.info, null);
+});
+
 test('junk lines (chart numbers, key, page footer) are skipped and reported', () => {
   const r = result(MESSY);
   assert.equal(r.skipped.length, 9);

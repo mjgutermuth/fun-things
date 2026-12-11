@@ -504,7 +504,9 @@
   // ───────────────────────── reading the whole pattern ─────────────────────────
 
   // ── sizes: "48 (48, 54, 54, 60, 60)" means size 1 uses 48, size 3 uses 54… ──
-  const SIZE_SRC = '(\\d+(?:\\.\\d+)?)\\s*[(\\[]\\s*((?:\\d+(?:\\.\\d+)?|-|–)(?:\\s*,\\s*(?:\\d+(?:\\.\\d+)?|-|–))+)\\s*[)\\]]';
+  // Numbers can be decimals or carry a fraction: 15¼ (17½, 19¾).
+  const SIZE_NUM = '(?:\\d+(?:\\.\\d+)?[¼½¾⅛⅜⅝⅞]?|[¼½¾⅛⅜⅝⅞])';
+  const SIZE_SRC = `(${SIZE_NUM})\\s*[(\\[]\\s*((?:${SIZE_NUM}|-|–)(?:\\s*,\\s*(?:${SIZE_NUM}|-|–))+)\\s*[)\\]]`;
 
   function detectSizes(text) {
     const counts = {};
@@ -597,7 +599,7 @@
       const vals = [first, ...rest.split(/\s*,\s*/)];
       if (vals.length !== count) return all;
       const v = vals[Math.min(idx, vals.length - 1)];
-      return /^\d/.test(v) ? v : '0';
+      return /^[\d¼½¾⅛⅜⅝⅞]/.test(v) ? v : '0';
     });
   }
 
@@ -628,6 +630,121 @@
     const words = core.replace(/\b\d+x\d+\b/gi, '').trim();   // "1x1 RIB" is still all caps
     return core.length > 0 && core.length <= 70 && /[A-Z]{2}/.test(words) && words === words.toUpperCase()
       && (!/^\d/.test(core) || /^\d+x\d+\b/i.test(core));
+  }
+
+  // ── pattern info: the title, blurb and "YARN: …" / "GAUGE: …" block before the instructions ──
+  const INFO_FIELDS = [
+    ['Sizes', /sizes?|to\s+fit/],
+    ['Finished measurements', /finished\s+(?:measurements?|sizes?|dimensions?)|measurements?|dimensions?/],
+    ['Yarn', /yarns?/],
+    ['Needles', /needles?/],
+    ['Hook', /hooks?/],
+    ['Notions', /notions|other\s+materials/],
+    ['Materials', /materials|supplies/],
+    ['Gauge', /gauge|tension/],
+    ['Skill level', /skill\s+level|difficulty|level/],
+    ['Designer', /designer|designed\s+by/],
+  ];
+  const INFO_LABEL_SRC = INFO_FIELDS.map(([, re]) => re.source).join('|');
+  const INFO_START = new RegExp(`^(${INFO_LABEL_SRC})\\s*:\\s*`, 'i');
+  // Several fields can share one line after PDF extraction: "SIZES: … FINISHED MEASUREMENTS: …"
+  // Only split before ALL-CAPS labels, so "…in Chart A. Or measurements: …" in running text stays put.
+  const INFO_SPLIT = /(?<!FINISHED|SKILL|OTHER|TO)\s+(?=(?:SIZES?|TO FIT|FINISHED (?:MEASUREMENTS?|SIZES?|DIMENSIONS?)|MEASUREMENTS?|DIMENSIONS?|YARNS?|NEEDLES?|HOOKS?|NOTIONS|OTHER MATERIALS|MATERIALS|SUPPLIES|GAUGE|TENSION|SKILL LEVEL|DIFFICULTY|DESIGNER|DESIGNED BY)\s*:)/;
+
+  function infoLabel(word) {
+    const w = word.toLowerCase().replace(/\s+/g, ' ');
+    for (const [name, re] of INFO_FIELDS) if (new RegExp(`^(?:${re.source})$`).test(w)) return name;
+    return null;
+  }
+
+  /**
+   * Peel the pattern info off the top of the lines.
+   * Only when there is at least one labeled field ("YARN: …"), so a pattern that opens with
+   * a plain note keeps it. Stops at the first section heading, row, or cast-on.
+   */
+  function extractInfo(lines, craft) {
+    let end = 0;
+    while (end < lines.length) {
+      const l = lines[end];
+      if (parseHeader(l) || parseCastOn(l, craft) || (isHeadingLine(l) && !INFO_START.test(l)) || /^notes?\s*:/i.test(l)) break;
+      end++;
+    }
+    const head = lines.slice(0, end).flatMap(l => l.split(INFO_SPLIT));
+    if (!head.some(l => INFO_START.test(l))) return { info: null, rest: lines };
+
+    const info = { title: null, about: [], fields: [] };
+    let field = null;
+    head.forEach((l, i) => {
+      const m = l.match(INFO_START);
+      if (m) {
+        const label = infoLabel(m[1]);
+        const value = l.slice(m[0].length).trim();
+        field = info.fields.find(f => f.label === label);
+        if (field) field.value += ' ' + value;
+        else info.fields.push(field = { label, value });
+      } else if (/^(?:instructions|pattern|directions|method)\.?$/i.test(l)) {
+        // a lone "Instructions" between the info and the rows
+      } else if (field) {
+        field.value += ' ' + l;   // "Shown here in col. French Grey…" carries on the yarn line
+      } else if (i === 0 && l.length <= 80 && !/[.!?]$/.test(l)) {
+        info.title = l;
+      } else {
+        info.about.push(l);
+      }
+    });
+    info.fields.forEach(f => {
+      f.value = f.value.replace(/\s+/g, ' ').trim();
+      f.items = infoItems(f.label, f.value);
+    });
+    return { info, rest: lines.slice(end) };
+  }
+
+  /** Split s at each separator match that sits outside parentheses. */
+  function splitTopLevel(s, re) {
+    const out = [];
+    const sticky = new RegExp(re.source, re.flags.replace(/[gy]/g, '') + 'y');   // matches at i, still sees what's before
+    let depth = 0, start = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === '(' || c === '[') depth++;
+      else if ((c === ')' || c === ']') && depth > 0) depth--;
+      else if (depth === 0) {
+        sticky.lastIndex = i;
+        const m = sticky.exec(s);
+        if (m && m[0]) { out.push(s.slice(start, i)); start = i + m[0].length; i = start - 1; }
+      }
+    }
+    out.push(s.slice(start));
+    return out.map(x => x.trim()).filter(Boolean);
+  }
+
+  /**
+   * One info value as a short list: a sentence per item, then by field —
+   * "XS … cm / XS … in" → one line per unit; "5 markers, crochet hook, …" → one line per thing.
+   */
+  function infoItems(label, value) {
+    // Sentences, but not after "col." / "approx." / "e.g." and the like.
+    let items = splitTopLevel(value, /(?<![\s(](?:col|cols|approx|no|nos|vol|ca|incl|e\.g|i\.e|etc|st|sts))[.!?;]\s+(?=[A-Z0-9])/i)
+      .map((x, i, a) => i < a.length - 1 && !/[.!?;]$/.test(x) ? x + '.' : x);
+    // "… - After blocking, slightly stretched." / "… - Refer to the diagram on Page 5"
+    items = items.flatMap(x => splitTopLevel(x, /\s+[-–—]\s+(?=[A-Z])/));
+    if (label === 'Sizes' || label === 'Finished measurements') {
+      // "XS 73-84 (…) cm / XS 28¾-32¾ (…)”" → a line per unit, but "42 cm / 15¼”" stays together.
+      const bare = /^[\d.¼½¾⅛⅜⅝⅞\s\-–~]+\s*(?:cm|mm|in(?:ches)?|["”])?\.?$/;
+      items = items.flatMap(x => splitTopLevel(x, /\s+\/\s+/).reduce((acc, part) => {
+        if (acc.length && bare.test(part)) acc[acc.length - 1] += ' / ' + part;
+        else acc.push(part);
+        return acc;
+      }, []));
+    }
+    if (label === 'Notions' || label === 'Materials') {
+      items = items.flatMap(x => {
+        // "Optional: 1 button" stays one item; the list before it splits at commas.
+        const m = x.match(/^(optional|also)\s*:\s*/i);
+        return m ? [x] : splitTopLevel(x.replace(/\.$/, ''), /\s*,\s*(?:and\s+)?/);
+      });
+    }
+    return items.map(x => x.replace(/^[,;:]\s*/, '').trim()).filter(Boolean);
   }
 
   /** Clean pasted text into logical lines: re-join PDF line wraps, drop chart/page junk. */
@@ -668,6 +785,7 @@
         }
         const next = raw[i + 1];
         if (parseHeader(next) || (isHeadingLine(next) && !/^[A-Z]+\.?$/.test(next))) break;
+        if (INFO_START.test(next) || /^(?:Cast on|CO)\s+\d/.test(next)) break;
         const wrapped = l.length >= 50 || /[,;\-–(]$/.test(l) || (/^[a-z]/.test(next) && !junkKind(next, craft));
         if (!wrapped) break;
         l = /[a-z]-$/.test(l) ? l.slice(0, -1) + next : l + ' ' + next;
@@ -1578,7 +1696,9 @@
     if (editorCharts.length) text += '\n' + editorCharts.map(chartToText).join('\n');
     const craft = !opts.craft || opts.craft === 'auto' ? detectCraft(text) : opts.craft;
     const terms = craft === 'crochet' ? (!opts.terms || opts.terms === 'auto' ? detectTerms(text) : opts.terms) : null;
-    const { lines, skipped } = prepareLines(text, craft);
+    const prepared = prepareLines(text, craft);
+    const { skipped } = prepared;
+    const { info, rest: lines } = extractInfo(prepared.lines, craft);
     const program = buildProgram(lines, craft);
     const progRows = program.filter(p => p.type === 'row');
     const joinHint = /\bjoin\b[^.]*\bin\s+the\s+round\b/i.test(text);
@@ -1591,7 +1711,7 @@
     const edge = craft === 'knit' && worked === 'flat' && opts.edge && opts.edge.n > 0 ? opts.edge : null;
     const E = edge ? edge.n : 0;
 
-    const result = { craft, terms, worked, entries: [], assumptions: [], used: new Set(), edge, skipped,
+    const result = { craft, terms, worked, info, entries: [], assumptions: [], used: new Set(), edge, skipped,
       sizes: sizes ? { ...sizes, index: sizeIdx } : null };
     const assume = t => { if (!result.assumptions.includes(t)) result.assumptions.push(t); };
     if (sizes) {
@@ -2238,6 +2358,13 @@
   /** Plain-text version for copying. */
   function toText(result, opts = {}) {
     const lines = [];
+    const info = result.info;
+    if (info) {
+      if (info.title) lines.push(info.title);
+      lines.push(...info.about);
+      info.fields.forEach(f => f.items.length > 1 ? lines.push(`${f.label}:`, ...f.items.map(x => `  • ${x}`)) : lines.push(`${f.label}: ${f.value}`));
+      lines.push('');
+    }
     for (const e of result.entries) {
       if (e.kind === 'heading') lines.push('', e.text);
       else if (e.kind === 'note') lines.push(e.text);

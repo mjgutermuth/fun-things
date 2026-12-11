@@ -213,6 +213,7 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
       $('empty').classList.remove('hidden');
       $('notesBox').classList.add('hidden');
       $('keyBox').classList.add('hidden');
+      $('infoBox').classList.add('hidden');
       $('tapHint').classList.add('hidden');
       $('detected').textContent = '';
       setVisibility('knit', 'flat');
@@ -230,6 +231,7 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
     last = result;
     renderChartSuggest(result);
     renderSizes(result.sizes);
+    renderInfo(result.info);
 
     $('detected').textContent = state.craft === 'auto' ? `looks like ${result.craft === 'knit' ? 'knitting' : 'crochet'}` : '';
     setVisibility(result.craft, result.worked);
@@ -257,6 +259,27 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
       $('key').appendChild(el('dt', null, k.abbr));
       $('key').appendChild(el('dd', null, k.def));
     }
+  }
+
+  function renderInfo(info) {
+    $('infoBox').classList.toggle('hidden', !info);
+    if (!info) return;
+    $('infoTitle').textContent = info.title || '';
+    $('infoTitle').classList.toggle('hidden', !info.title);
+    $('infoAboutBox').classList.toggle('hidden', !info.about.length);
+    $('infoAbout').innerHTML = '';
+    info.about.forEach(t => $('infoAbout').appendChild(el('p', null, t)));
+    $('infoFields').innerHTML = '';
+    info.fields.forEach(f => {
+      $('infoFields').appendChild(el('dt', null, f.label.toLowerCase()));
+      const dd = el('dd');
+      if (f.items.length > 1) {
+        const ul = el('ul');
+        f.items.forEach(x => ul.appendChild(el('li', null, x)));
+        dd.appendChild(ul);
+      } else dd.textContent = f.value;
+      $('infoFields').appendChild(dd);
+    });
   }
 
   function renderSizes(sizes) {
