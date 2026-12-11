@@ -1034,6 +1034,7 @@
                     <li><strong>Miniseries</strong>: Exandria Unlimited, Candela Obscura, Age of Umbra, etc.</li>
                     <li><strong>Talkback Shows</strong>: Talks Machina, 4-Sided Dive, Critical Role Cooldown, Tale Gate</li>
                     <li><strong>Webseries</strong>: from the Geek &amp; Sundry era (Handbooker Helper, Game Master Tips, EverythingIsContent, etc.) through today's shows (Get Your Sheet Together, Narrative Telephone, Weird Kids, etc.)</li>
+                    <li><strong>Podcasts</strong>: The Long Rest (bedtime stories read by the cast)</li>
                     <li><strong>Specials & One-Shots</strong>: Live Shows, One-Shots, Crit Recap Animated</li>
                     <li><strong>Beacon Exclusives</strong>: Fireside Chat, Backstage Pass, Critical Role Cooldown</li>
                 </ul>
@@ -1565,6 +1566,25 @@ async function remoteSaveWatchedStatus() {
             episode.special_category = (episode.show_type === 'Special') ? classifySpecial(episode) : '';
         }
 
+        // Returns ep => miniseries name for Critical Role Cooldown episodes about a
+        // miniseries, else ''. A Cooldown's arc names the show, either the series
+        // itself ("Shattered Legends") or one of its arcs ("Sallowlands" is
+        // Age of Umbra, "Exandria Unlimited: Divergence" is Exandria Unlimited).
+        function buildCooldownLookup() {
+            const miniByName = new Map();
+            allEpisodes.forEach(ep => {
+                if (ep.show_type !== 'Miniseries' || !ep.campaign) return;
+                miniByName.set(ep.campaign, ep.campaign);
+                if (ep.arc) miniByName.set(ep.arc, ep.campaign);
+            });
+            return ep => {
+                if (ep.campaign !== 'Critical Role Cooldown' || !ep.arc) return '';
+                const [head, ...rest] = ep.arc.split(':').map(s => s.trim());
+                return miniByName.get(ep.arc) || miniByName.get(head)
+                    || (rest.length ? miniByName.get(rest.join(':')) : '') || '';
+            };
+        }
+
         function parseCSV() {
             const lines = CSV_DATA.trim().split('\n');
             const headers = lines[0].split(',');
@@ -1655,12 +1675,26 @@ async function remoteSaveWatchedStatus() {
             // Clear all options except the first ("All Series")
             while (seriesSelect.options.length > 1) seriesSelect.remove(1);
 
+            // Drop any optgroup left over from the "All types" view
+            seriesSelect.querySelectorAll('optgroup').forEach(g => g.remove());
+
             let seriesList = [];
             if (!selectedType) {
-                // When no type is selected, keep Series list compact by bucketing Miniseries together
-                seriesList = [...new Set(allEpisodes.map(ep => {
-                    return (ep.show_type === 'Miniseries') ? 'Miniseries' : (ep.campaign_bucket || ep.campaign);
-                }))].filter(Boolean).sort();
+                // All types: list each miniseries by name under a "Miniseries" group,
+                // and everything else as a plain series option.
+                const miniNames = new Set(allEpisodes
+                    .filter(ep => ep.show_type === 'Miniseries')
+                    .map(ep => ep.campaign).filter(Boolean));
+                const otherNames = [...new Set(allEpisodes.map(ep => ep.campaign))]
+                    .filter(name => name && !miniNames.has(name)).sort();
+
+                otherNames.forEach(series => seriesSelect.appendChild(new Option(series, series)));
+                if (miniNames.size) {
+                    const group = document.createElement('optgroup');
+                    group.label = 'Miniseries';
+                    [...miniNames].sort().forEach(series => group.appendChild(new Option(series, series)));
+                    seriesSelect.appendChild(group);
+                }
             } else if (selectedType === 'Miniseries') {
                 // When Type=Miniseries, show the actual miniseries names
                 seriesList = [...new Set(allEpisodes
@@ -1737,14 +1771,21 @@ async function remoteSaveWatchedStatus() {
                 const canonFilter = document.getElementById('filterCanon').value;
                 const search = document.getElementById('searchInput').value.toLowerCase();
 
+                const cooldownOf = buildCooldownLookup();
+
                 filteredEpisodes = allEpisodes.filter(ep => {
-                    if (showType && ep.show_type !== showType) return false;
-                    const seriesKey = (showType === 'Miniseries')
-                        ? ep.campaign
-                        : (showType === 'Special')
-                            ? (ep.special_category || '')
-                            : (ep.campaign_bucket || ep.campaign);
-                    if (campaign && seriesKey !== campaign) return false;
+                    if (campaign && !showType && cooldownOf(ep) === campaign) {
+                        // A miniseries picked from the "All types" Series list
+                        // brings its Cooldown episodes along with it.
+                    } else {
+                        if (showType && ep.show_type !== showType) return false;
+                        const seriesKey = (!showType || showType === 'Miniseries')
+                            ? ep.campaign
+                            : (showType === 'Special')
+                                ? (ep.special_category || '')
+                                : (ep.campaign_bucket || ep.campaign);
+                        if (campaign && seriesKey !== campaign) return false;
+                    }
                     if (watched === 'watched' && !ep.watched) return false;
                     if (watched === 'unwatched' && ep.watched) return false;
                     if (canonFilter === 'canon' && ep.is_canon !== 'TRUE') return false;

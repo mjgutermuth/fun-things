@@ -1291,7 +1291,7 @@ def merge_into_main_csv(scraped_content, main_csv='cr_episodes_series_airdates.c
             'Fireside Chat': 'Fireside Chat',
             'Weird Kids': 'Webseries',
             'Backstage Pass': 'Backstage Pass',
-            'The Long Rest': 'Webseries',
+            'The Long Rest': 'Podcast',
             'Inside The Mighty Nein': 'Talk Show',
             'Inside The Legend of Vox Machina': 'Talk Show',
             'Get Your Sheet Together': 'Webseries',
