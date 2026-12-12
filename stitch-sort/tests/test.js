@@ -513,8 +513,15 @@ test('template + chart: rows written out with the chart repeated between the edg
       const rr = r.entries.filter(e => e.kind === 'row');
       rr.forEach(e => assert.deepEqual(e.warnings, [], S.rowLabel(e, r)));
       assert.equal(r.entries.find(e => e.kind === 'castOn').n, 87);
-      assert.deepEqual(rr.map(e => e.num), [1, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54]);
-      assert.deepEqual(rr.slice(1).map(e => e.count), [88, 88, 80, 80, 72, 72, 64, 64, 56, 56, 48, 48]);
+      // Rib rnds 1-7 (the last one adds 9 sts), chart rnds 1-42 (pictures: they point to the chart), decreases 43-54.
+      const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+      assert.deepEqual(rr.map(e => e.num), [...range(1, 7), ...range(1, 54)]);
+      assert.deepEqual(rr.slice(0, 7).map(e => e.count), [87, 87, 87, 87, 87, 87, 96]);
+      assert.ok(rr.slice(7, 49).every(e => e.count === 96), 'chart rounds keep 96 sts');
+      assert.deepEqual(rr.slice(49).map(e => e.count), [88, 88, 80, 80, 72, 72, 64, 64, 56, 56, 48, 48]);
+      assert.match(S.toText(r), /Rnd 5: Chart A1 row 5 over 46 sts, Chart A2 row 5 over 50 sts \(96 sts\)/);
+      assert.match(S.toText(r), /Rnd 44: k88 \(colors from Chart A3 rnd 44\) \(88 sts\)/);
+      assert.ok(r.entries.some(e => e.kind === 'warning' && /Charts A1 and A2 aren't written out/.test(e.text)));
       assert.ok(r.entries.some(e => e.kind === 'check' && e.n === 96 && e.ok === true), 'rib + inc 9 = 96');
       assert.ok(r.assumptions.some(a => /two Round 46s/.test(a)));
     }

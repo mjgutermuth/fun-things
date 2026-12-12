@@ -134,7 +134,7 @@
     s = s.replace(/(^|[,;:]\s*|\s)((?:keep(?:ing)?\s+(?:all\s+)?(?:the\s+)?markers?|using\s+(?!(?:a\s+|the\s+)?(?:3|three)[- ]needle)[a-z0-9 ]*?\s+method|(?:ending|end)\s+with\s+(?:a\s+)?(?:rs|ws|row|rnd|round)\b|(?:cut|break)\s+(?:the\s+)?yarn\b)[^,;.()]*)/g,
       (m, pre, clause, off, str) => str[off + pre.length - 1] === '(' ? m : `${pre}(${clause.trim()})`);
     // "work Chart B to 2nd marker (Left Front)", "Chart C for each Front"
-    s = s.replace(/(?<!\bof\s)\b(?:work\s+)?chart\s+([a-z])\b(?:\s+row\s+(\d+))?(?:\s+to\s+(?:the\s+)?(?:(\d+)(?:st|nd|rd|th)|(last|next))\s+(?:marker|m)\b|\s+to\s+(?:the\s+)?end\b)?(?:\s*\(([^)]*)\)|\s+(?:for|on)\s+((?:each|both|the)\s+)?((?:left\s+|right\s+)?(?:fronts?|back|sleeves?|sides?)))?/g,
+    s = s.replace(/(?<!\bof\s)\b(?:work\s+)?chart\s+([a-z]\d{0,2})\b(?:\s+row\s+(\d+))?(?:\s+to\s+(?:the\s+)?(?:(\d+)(?:st|nd|rd|th)|(last|next))\s+(?:marker|m)\b|\s+to\s+(?:the\s+)?end\b)?(?:\s*\(([^)]*)\)|\s+(?:for|on)\s+((?:each|both|the)\s+)?((?:left\s+|right\s+)?(?:fronts?|back|sleeves?|sides?)))?/g,
       (m, c, row, nth, which, paren, each, part) => {
         // Coded so later clean-ups (which drop "next", "the", …) can't touch it.
         const to = nth ? nth : which ? which[0] : /\bto\s+(?:the\s+)?end\b/.test(m) ? 'e' : '';
@@ -214,7 +214,7 @@
   function parseKnitOp(s) {
     let m;
     if ((m = s.match(/^§sub/))) return { op: { type: 'sub' }, len: m[0].length };
-    if ((m = s.match(/^§chart\[([a-z]);(\d*);([^;]*);([^\]]*)\]/)))
+    if ((m = s.match(/^§chart\[([a-z]\d{0,2});(\d*);([^;]*);([^\]]*)\]/)))
       return { op: { type: 'chartref', chart: m[1].toUpperCase(), row: m[2] ? +m[2] : null, to: ({ n: 'next', l: 'last', e: 'end' })[m[3]] || m[3] || null, where: m[4].replace(/_/g, ' ') || null }, len: m[0].length };
     if ((m = s.match(/^§ckm(\d+)/))) return { op: { type: 'ncheck', n: +m[1], where: 'beforeMarker', text: `${m[1]} sts before the next marker` }, len: m[0].length };
     if ((m = s.match(/^(spare|bo3n)(\d+)/))) return { op: { type: 'st', id: m[1], n: +m[2], mods: [] }, len: m[0].length };
@@ -1333,6 +1333,40 @@
           && parseStep(line + ' ' + lines[li + 1], craft)) {
         line = line + ' ' + lines[++li];
       }
+      // "Knit rnds 1 to 42 (A1, A2) … Work A1 over the next 46 stitches, work A2 over the next 50 stitches"
+      const cr = line.match(/^(?:and\s+)?(?:knit|work)\s+(rows?|rnds?|rounds?)\s+(\d+)\s*(?:-|–|—|to|through)\s*(\d+)\s*\(\s*([A-Z]\d{0,2}(?:\s*(?:,|and|&|or)\s*[A-Z]\d{0,2})*)\b/i);
+      if (cr) {
+        const names = [...new Set(cr[4].split(/\s*(?:,|and|&|or)\s*/).map(n => n.toUpperCase()))];
+        const span = n => (line.match(new RegExp(`\\bwork\\s+(?:chart\\s+)?${n}\\s+over\\s+(?:the\\s+)?(?:next\\s+|first\\s+)?(\\d+)\\s+(?:sts|stitches)`, 'i')) || [])[1];
+        sec.items.push({ type: 'chartRounds', a: +cr[2], b: +cr[3], round: /^r(?:n|ou)/i.test(cr[1]), raw: line,
+          charts: names.slice(0, /\bor\b/i.test(cr[4]) ? 1 : names.length).map(n => ({ name: n, span: span(n) ? +span(n) : null })) });
+        continue;
+      }
+      // "Work 2x1 ribbing for 7 rnds or near 1.2” (3 cm), inc 9 sts evenly across last rnd = 96 sts."
+      const rib = line.match(/^work\s+(?:in\s+)?(?:\d+\s*[x\/]\s*\d+\s+)?rib(?:bing)?\s+(?:for\s+)?(\d+)\s+(rows?|rnds?|rounds?)\b(.*)$/i);
+      const ribFrom = rib && sec.maxNum && sec.table[sec.maxNum];
+      if (ribFrom && /rib|\bk\d*\b.*\bp\d*\b|\bp\d*\b.*\bk\d*\b/i.test(ribFrom.body)) {
+        const total = +rib[1], word = /^r(?:n|ou)/i.test(rib[2]) ? 'Rnd' : 'Row';
+        const from = sec.maxNum + 1, to = total > sec.maxNum ? total : sec.maxNum + total;
+        const adj = rib[3].match(/\b(inc(?:rease)?|dec(?:rease)?)\s+(\d+)\s*(?:sts|stitches)?\b[^,;]*?\bevenly\b[^,;]*?\b(?:last|final)\s+(?:rnd|row|round)/i);
+        const base = ribFrom.body.replace(/[.\s]+$/, '');
+        for (let n = from; n <= to; n++) {
+          const def = { ...ribFrom, copy: undefined, raw: line };
+          if (adj && n === to) {
+            const k = +adj[2], inc = /^i/i.test(adj[1]);
+            def.body = base;
+            def.remark = `${inc ? 'increase' : 'decrease'} ${k} sts evenly across this ${word.toLowerCase()}${inc && /yarn\s+over|\byo\b/i.test(rib[3]) ? ', with yarn overs' : ''}`;
+            def.adjust = inc ? k : -k;
+          }
+          sec.table[n] = def;
+          sec.items.push({ type: 'rowdef', nums: [n], def });
+        }
+        sec.maxNum = to;
+        if (total > from - 1) sec.items.push({ type: 'assume', text: `"${line.replace(/\s+/g, ' ').slice(0, 60)}…": I read this as ${total} ${word.toLowerCase()}s of ribbing in all, counting ${word} ${from - 1}.` });
+        const check = parseCheck(line);
+        if (check != null) sec.items.push({ type: 'check', n: check, text: line, adds: 0 });
+        continue;
+      }
       const rep = parseRepeatLine(line);
       if (rep) { sec.items.push({ type: 'repeat', ...rep }); continue; }
       const h = parseHeader(line);
@@ -1455,7 +1489,10 @@
       const emit = (n, repeat) => {
         const d = lookup(n);
         if (!d) { program.push({ type: 'missing', num: n }); return; }
-        program.push({ type: 'row', num: n, body: d.body, side: d.side || null, round: d.round, prefix: d.prefix, copiedFrom: d.copiedFrom, repeat });
+        // A round inside a chart's range that the pattern also writes out: the chart gives its colors.
+        const cc = (s.colorCharts || []).find(c => n >= c.a && n <= c.b);
+        const remark = cc ? `colors from Chart ${cc.name} ${d.round ? 'rnd' : 'row'} ${n}` : d.remark;
+        program.push({ type: 'row', num: n, body: d.body, side: d.side || null, round: d.round, prefix: d.prefix, copiedFrom: d.copiedFrom, repeat, adjust: d.adjust, remark });
       };
       const fillTo = (n) => {
         if (last > 0 && n - 1 > last) {
@@ -1495,6 +1532,17 @@
             program.push({ type: 'row', num: null, label: it.label === 'Set-up' ? (it.round ? 'Set-up rnd' : 'Set-up row') : it.label === 'Bind off' ? 'Bind off' : 'Next', body: it.body, side: k === 0 ? it.side : null, round: it.round,
               of: it.count > 1 ? { i: k + 1, n: it.count } : null });
           if (it.after) program.push({ type: 'note', text: it.after });
+        } else if (it.type === 'chartRounds') {
+          program.push({ type: 'note', text: it.raw, directive: true });
+          // Rounds the pattern writes out itself (the decreases) only take their colors from the chart.
+          const written = s.items.some(x => x.type === 'rowdef' && x.nums.some(n => n >= it.a && n <= it.b));
+          if (written) { (s.colorCharts || (s.colorCharts = [])).push({ a: it.a, b: it.b, name: it.charts[0].name }); continue; }
+          const total = it.charts.length;
+          for (let r = it.a; r <= it.b; r++) {
+            const body = it.charts.map((c, i) => `§chart[${c.name.toLowerCase()};${r};${c.span ? 'c' + c.span : i === total - 1 ? 'e' : ''};]`).join(', ');
+            program.push({ type: 'row', num: r, body, side: null, round: it.round });
+          }
+          last = Math.max(last, it.b);
         } else if (it.type === 'directive') {
           expandDirective(it, program, makeLookup);
         } else if (it.type === 'step') {
@@ -1507,7 +1555,7 @@
     // Charts written out in the text, and how many rows each has.
     program.charts = {};
     for (const s of sections) {
-      const cm = (s.key || '').match(/^chart\s+([a-z])$/);
+      const cm = (s.key || '').match(/^chart\s+([a-z]\d{0,2})$/);
       if (!cm || !s.maxNum) continue;
       const lk = makeLookup(s);
       program.charts[cm[1].toUpperCase()] = { height: lk(s.maxNum + 1) ? s.maxNum + 1 : s.maxNum, row: n => lk(n)?.body || null };
@@ -1788,6 +1836,8 @@
   function chartStop(it, ctx) {
     const q = ctx.queue;
     if (!it.to || it.to === 'end') return q.length;
+    const span = String(it.to).match(/^c(\d+)$/);   // "work A1 over the next 46 sts"
+    if (span) { let need = +span[1], i = 0; for (; i < q.length && need > 0; i++) if (q[i] !== MARK) need--; return i; }
     if (it.to === 'last') return Math.max(0, q.lastIndexOf(MARK));
     if (it.to === 'next') { const i = q.indexOf(MARK); return i < 0 ? q.length : i; }
     // The Nth marker of the row, counting those already passed.
@@ -1824,6 +1874,12 @@
       }
       ctx.queue.push(...rest);
       return node;
+    }
+    // A chart given an exact span ("over the next 46 sts") is colorwork: its stitches stay as they are.
+    if (ctx.queue && /^c\d+$/.test(String(it.to))) {
+      const part = ctx.queue.splice(0, chartStop(it, ctx));
+      ctx.produced.push(...part.map(f => f === MARK ? MARK : 'k'));
+      return { kind: 'leaf', chartref: true, chart: it.chart, row: it.row, to: it.to, where: it.where };
     }
     ctx.uncertain = true;      // the chart may add or remove stitches; the count isn't known after this
     if (ctx.queue) {
@@ -2142,7 +2198,7 @@
       return (program.templates || []).find(t => t.key.startsWith(name) || name.startsWith(t.key.replace(/\s+method$/, ''))) || null;
     };
     const pictureCharts = [...new Set(program.filter(it => it.type === 'row' && it.body)
-      .flatMap(it => [...it.body.matchAll(/\bchart\s+([a-z])\b/gi)].map(m => m[1].toUpperCase())))]
+      .flatMap(it => [...it.body.matchAll(/\bchart\s*\[?([a-z]\d{0,2})\b/gi)].map(m => m[1].toUpperCase())))]
       .filter(c => !knownCharts[c]).sort();
     result.missingCharts = pictureCharts;
     let pictureNoted = false;
@@ -2310,6 +2366,9 @@
       const ctx = { craft, queue, produced: [], warnings: [], short: 0, uncertain: false, needCount: false, subOps, spare, chartDefs: knownCharts,
         step: !!item.step, fromEnd: !!item.step && lastWasStep };
       const tree = runRow(items, ctx);
+      // A note that goes with the row but isn't stitches ("increase 9 sts evenly…", "colors from Chart A3 rnd 44"):
+      // added after reading, so the stitch clean-up never touches its words.
+      if (item.remark) tree.push({ kind: 'leaf', remark: true, text: item.remark });
       // Markers sitting at the very end of the row stay on the needle.
       while (ctx.queue && ctx.queue[0] === MARK) ctx.produced.push(ctx.queue.shift());
 
@@ -2350,6 +2409,8 @@
         // Which stitch is where gets fuzzy after joins, so keep the count but not the look.
         faces = [...(ctx.queue || []), ...ctx.produced].map(f => f === MARK ? MARK : '?');
       } else faces = ctx.uncertain ? null : ctx.produced;
+      // "increase 9 sts evenly across this rnd": the stitches are there after it.
+      if (item.adjust && faces) faces = item.adjust > 0 ? [...faces, ...Array(item.adjust).fill('k')] : faces.slice(0, faces.length + item.adjust);
       lastWasStep = !!item.step;
       if (refs.length) {
         lastCharts = {};
@@ -2630,6 +2691,8 @@
 
   function chartToPhrase(to) {
     const ord = k => { const v = k % 100; return k + (v >= 11 && v <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][k % 10] || 'th'); };
+    const span = String(to).match(/^c(\d+)$/);
+    if (span) return `over ${span[1]} sts`;
     return to === 'last' ? 'to the last marker' : to === 'next' ? 'to the next marker' : !to || to === 'end' ? 'to the end' : `to the ${ord(+to)} marker`;
   }
 
