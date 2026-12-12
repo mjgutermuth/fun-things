@@ -1,0 +1,31 @@
+Using the long-tail method, cast on 23 stitches.
+Row 1 (RS): k23 (garter border) (23 sts)
+Row 2 (WS): k23 (garter border) (23 sts)
+Row 3 (RS): k23 (garter border) (23 sts)
+Row 4 (WS): k23 (garter border) (23 sts)
+Row 5 (RS): k23 (garter border) (23 sts)
+Row 6 (WS): k23 (garter border) (23 sts)
+
+Lace pattern
+Row 1 (RS): k3, (k1, yo, k2, sk2p, k2, yo) 2 times, k4 (23 sts)
+Row 2 (WS): k3, p17, k3 (23 sts)
+Row 3 (RS): k3, (k2, yo, k1, sk2p, k1, yo, k1) 2 times, k4 (23 sts)
+Row 4 (WS): k3, p17, k3 (23 sts)
+Row 5 (RS): k6, yo, sk2p, yo, k5, yo, sk2p, yo, k6 (23 sts)
+Row 6 (WS): k3, p17, k3 (23 sts)
+Repeat Rows 1–6 until scarf measures 60" from cast-on edge, ending with a WS row.
+Next row (RS): k23 (23 sts)
+Next row (WS): k23 (23 sts)
+Next row (RS): k23 (23 sts)
+Next row (WS): k23 (23 sts)
+Next row (RS): k23 (23 sts)
+Next row (WS): k23 (23 sts)
+Bind off loosely.
+
+ABBREVIATIONS
+k: Knit. Put the right needle into the front of the stitch from left to right, wrap the yarn around it, and pull a loop through. "k3" means knit 3 stitches.
+yo: Yarn over. Bring the yarn to the front between the needles, then over the right needle to the back, and work the next stitch. Adds 1 stitch and makes a small hole. On the next row, work it like a normal stitch.
+sk2p: Slip 1 as if to knit, knit 2 together, then lift the slipped stitch over and off. Takes away 2 stitches. Leans left.
+p: Purl. With the yarn in front, put the right needle into the front of the stitch from right to left, wrap the yarn, and pull a loop through. "p3" means purl 3 stitches.
+RS: RS (right side). The side of the work that will face out when you're done.
+WS: WS (wrong side). The inside of the work.

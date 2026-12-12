@@ -1,0 +1,21 @@
+Rnd 1: 6 sc in ring (6 sts)
+Rnd 2: inc in each of next 6 sts (12 sts)
+Rnd 3: (sc in next st, inc) 6 times (18 sts)
+Rnd 4: (sc in each of next 2 sts, inc) 6 times (24 sts)
+Rnd 5: sc in each of next 24 sts (24 sts)
+Rnd 6: sc in each of next 24 sts (24 sts)
+Rnd 7: sc in each of next 24 sts (24 sts)
+Rnd 8: sc in each of next 24 sts (24 sts)
+Rnd 9: (sc in each of next 2 sts, dec) 6 times (18 sts)
+Rnd 10: (sc in next st, dec) 6 times (12 sts)
+Stuff firmly.
+Rnd 11: dec 6 times (6 sts)
+Fasten off, leaving a long tail. Weave through front loops and pull tight.
+
+ABBREVIATIONS
+sc: Single crochet. Put the hook into the stitch, yarn over, and pull up a loop (2 loops on the hook). Yarn over and pull through both loops. UK pattern name: double crochet (dc).
+magic ring: Magic ring. Make a loop of yarn, work the first round of stitches into the loop, then pull the tail to close the hole.
+inc: Increase. Work 2 stitches into the same stitch. Adds 1 stitch.
+dec: Decrease. Work 2 stitches together so they become 1. Put the hook into the next stitch and pull up a loop, put it into the stitch after that and pull up a loop, then yarn over and pull through all the loops on the hook. Takes away 1 stitch.
+st: st / sts. Stitch / stitches.
+Rnd: Rnd (round). In the round, you go around in a circle instead of turning at the end of each row, so the right side is always facing you.

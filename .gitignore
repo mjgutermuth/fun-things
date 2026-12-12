@@ -43,3 +43,4 @@ genshin/worker/.wrangler/
 
 # Stitch Sort — real (copyrighted) patterns used for local testing only
 stitch-sort/tests/private/
+stitch-sort/tests/.pdfjs/

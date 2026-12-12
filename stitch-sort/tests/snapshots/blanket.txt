@@ -1,0 +1,18 @@
+Ch 22.
+Row 1: hdc in 3rd ch from hook, hdc in each of next 19 sts, turn (20 sts)
+Row 2: ch 2 (turning ch, doesn't count as a st), hdc in each of next 20 sts, turn (20 sts)
+Row 3: ch 1 (turning ch, doesn't count as a st), sc in next st, (ch 1, sk next st, sc in next st) 9 times, sc in next st, turn (20 sts)
+Row 4: ch 1 (turning ch, doesn't count as a st), sc in next st, (sc in next ch-1 sp, ch 1, sk next st) 9 times, sc in next st, turn (20 sts)
+Repeat Rows 3–4 until blanket measures 30".
+Fasten off.
+
+ABBREVIATIONS
+ch: Chain. Wrap the yarn over the hook (yarn over) and pull it through the loop on the hook.
+hdc: Half double crochet. Yarn over, put the hook into the stitch, yarn over, and pull up a loop (3 loops on the hook). Yarn over and pull through all 3. UK pattern name: half treble (htr).
+turn: Turn. Flip your work over so the other side faces you, ready to start the next row.
+sc: Single crochet. Put the hook into the stitch, yarn over, and pull up a loop (2 loops on the hook). Yarn over and pull through both loops. UK pattern name: double crochet (dc).
+sk: Skip. Leave that stitch alone and move on to the one after it.
+…from hook: From hook. Count chains starting from the one right next to your hook. Don't count the loop on your hook.
+turning ch: Turning chain. Chains at the start of a row that bring your yarn up to the height of the new stitches. Whether it counts as a stitch is noted each time it appears.
+ch-sp: Chain space (ch-sp). The gap under a chain from the row before. Put your hook into the space under the chain, not into the chain stitches themselves.
+st: st / sts. Stitch / stitches.

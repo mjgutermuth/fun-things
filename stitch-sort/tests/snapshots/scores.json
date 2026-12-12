@@ -1,0 +1,52 @@
+{
+ "lace": {
+  "rows": 18,
+  "warnings": 0,
+  "unknown": 0,
+  "countsOk": 0,
+  "countsBad": 0,
+  "notes": 1,
+  "info": 0,
+  "skipped": 0
+ },
+ "edge": {
+  "rows": 2,
+  "warnings": 0,
+  "unknown": 0,
+  "countsOk": 0,
+  "countsBad": 0,
+  "notes": 0,
+  "info": 0,
+  "skipped": 0
+ },
+ "hat": {
+  "rows": 20,
+  "warnings": 0,
+  "unknown": 0,
+  "countsOk": 2,
+  "countsBad": 0,
+  "notes": 0,
+  "info": 0,
+  "skipped": 0
+ },
+ "blanket": {
+  "rows": 4,
+  "warnings": 0,
+  "unknown": 0,
+  "countsOk": 2,
+  "countsBad": 0,
+  "notes": 1,
+  "info": 0,
+  "skipped": 0
+ },
+ "ami": {
+  "rows": 11,
+  "warnings": 0,
+  "unknown": 0,
+  "countsOk": 11,
+  "countsBad": 0,
+  "notes": 2,
+  "info": 0,
+  "skipped": 0
+ }
+}

@@ -1,0 +1,15 @@
+Row 1 (RS): k5, k2tog, yo, p1, yo, ssk, k5 (15 sts)
+Row 2 (WS): p7, k1, p7 (15 sts)
+
+NOTES
+• The pattern doesn't say how many stitches to cast on. Row 1 uses 15, so I went with that. (That includes the 3 edge stitches on each side.)
+
+ABBREVIATIONS
+k: Knit. Put the right needle into the front of the stitch from left to right, wrap the yarn around it, and pull a loop through. "k3" means knit 3 stitches.
+k2tog: Knit 2 together. Put the needle into the next 2 stitches at once and knit them as if they were 1. Takes away 1 stitch. Leans right.
+yo: Yarn over. Bring the yarn to the front between the needles, then over the right needle to the back, and work the next stitch. Adds 1 stitch and makes a small hole. On the next row, work it like a normal stitch.
+p: Purl. With the yarn in front, put the right needle into the front of the stitch from right to left, wrap the yarn, and pull a loop through. "p3" means purl 3 stitches.
+ssk: Slip, slip, knit. Slip 2 stitches one at a time as if to knit, put the left needle into the front of both, and knit them together. Takes away 1 stitch. Leans left.
+edge sts: Edge stitches. Extra stitches at the start and end of each row that make a neat border. The pattern doesn't include them, so they're added at both ends.
+RS: RS (right side). The side of the work that will face out when you're done.
+WS: WS (wrong side). The inside of the work.
