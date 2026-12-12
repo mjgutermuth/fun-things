@@ -299,3 +299,31 @@ footer { text-align: center; color: var(--faint); font-size: 0.7rem; padding: 2.
 .chart-info { font-size: 0.68rem; color: var(--faint); margin-top: 0.3rem; }
 .grp.chartgrp > .chartref { margin-right: 0.1em; }
 @media print { .charts-box { display: none; } }
+
+.shaping-summary > .note { padding-bottom: 0; color: var(--ink); }
+.shaping-summary details { padding: 0 0.4rem 0.65rem 2.9rem; }
+.shaping-summary summary { cursor: pointer; font: 600 0.76rem/1.5 system-ui, sans-serif; color: #68519a; }
+.shaping-summary summary:hover { text-decoration: underline; }
+.shaping-summary details .note { padding: 0.4rem 0 0; }
+@media (max-width: 520px) {
+    .shaping-summary > * { padding-left: 0.4rem; }
+}
+.work-step { display: flex; align-items: baseline; gap: .55rem; margin: 0 .4rem 0 2.9rem; padding: .45rem 0; cursor: pointer; font: .8rem/1.45 system-ui, sans-serif; }
+.work-step + .work-step { border-top: 1px solid var(--line); }
+.work-step input { flex: none; accent-color: #68519a; }
+.work-step input:checked + span { color: var(--muted); text-decoration: line-through; }
+.work-step + details { margin-top: .4rem; }
+@media (max-width: 520px) { .work-step { margin-left: .4rem; } }
+.shaping-summary > .step-tip { color: var(--muted); padding-top: .2rem; padding-bottom: .55rem; }
+.shaping-summary > .figures + details { padding-top: .15rem; }
+
+/* Abbreviation reference */
+#keySearch { width: 100%; font: inherit; font-size: .8rem; padding: .6rem .8rem; color: var(--ink); background: #faf8fd; border: 1px solid var(--line); border-radius: .6rem; }
+#keySearch:focus { outline: 2px solid var(--purple); }
+.term-group h3, .term-label { font: 650 .76rem/1.4 system-ui, sans-serif; color: #684994; margin: 1rem 0 .35rem; break-after: avoid; }
+.term-label:first-child { margin-top: 0; }
+.key .term-group dl { display: block; }
+.term-pair { display: grid; grid-template-columns: minmax(4.5rem, 18%) 1fr; gap: .65rem; padding: .46rem 0; border-top: 1px solid var(--line); break-inside: avoid; overflow-wrap: anywhere; }
+#keyEmpty { padding: .8rem 0; color: var(--muted); font-size: .8rem; }
+@media screen { .key .filtered { display: none; } }
+@media print { #keySearch, #keyEmpty { display: none; } }

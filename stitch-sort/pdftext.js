@@ -37,6 +37,10 @@
     return [cur];
   }
 
+  // Short stitch instructions often have no complete words. Require a
+  // letter after a bare number and colon to avoid times and numeric tables.
+  const rowStart = /^\s*(?:(?:rows?|rnds?|rounds?|r)\.?\s*\d|\d+(?:st|nd|rd|th)\s+(?:rows?|rnds?|rounds?)\b|\d+\s*:\s*[a-z])/i;
+
   /**
    * Where a two-column page splits: an x near the middle that (almost) no text crosses,
    * with several lines of text on each side. null for a single-column page.
@@ -51,18 +55,18 @@
     }
     if (!best || best.crossing > pieces.length * 0.1 || best.to - best.from < 6) return null;
     const g = (best.from + best.to) / 2;
-    // Both sides need real prose: a size table's number columns leave a gap like a gutter, but
-    // its right side is all numbers and units ("50  58  sts").
-    const proseLines = side => groupLines(pieces.filter(side))
-      .filter(l => (l.items.map(p => p.str).join(' ').match(/[A-Za-z]{2,}/g) || []).length >= 3).length;
-    if (proseLines(p => p.x + p.w <= g) < 3 || proseLines(p => p.x >= g) < 3) return null;
+    // A size table may also have a gap, but its numbers aren't instructions.
+    const contentLines = side => groupLines(pieces.filter(side)).filter(line => {
+      const text = lineTexts(line)[0];
+      return rowStart.test(text) || (text.match(/[A-Za-z]{2,}/g) || []).length >= 3;
+    }).length;
+    if (contentLines(p => p.x + p.w <= g) < 3 || contentLines(p => p.x >= g) < 3) return null;
     return g;
   }
 
   /**
-   * A box of text beside the main text on part of a page ("POM POM: Make one pom pom…" next to the
-   * last rounds): 3+ lines in a row with prose starting at the same x on the right, and a gap
-   * before it. Its lines come out after that stretch, as their own block, instead of woven in.
+   * Detect a sidebar by three or more aligned lines of prose separated by a gap.
+   * Read it as a separate block after the adjacent instructions.
    */
   function splitBoxes(lines, width) {
     const prose = items => (items.map(p => p.str).join(' ').match(/[A-Za-z]{2,}/g) || []).length >= 2;
@@ -170,15 +174,25 @@
     const edges = lines => { const t = lines.filter(Boolean); return [...t.slice(0, 3), ...t.slice(-3)]; };
     const seen = new Map();
     pages.forEach(lines => new Set(edges(lines).map(key)).forEach(k => seen.set(k, (seen.get(k) || 0) + 1)));
+    const instruction = /^\s*(?:knit|purl|work|repeat|rep|cast on|bind off|next (?:row|round|rnd)|(?:k|p|sc|dc|ch)\s*\d+)\b/i;
     const repeated = l => {
       const k = key(l);
       return k && pages.length >= 3 && (seen.get(k) || 0) >= Math.max(3, pages.length / 2) && k.length <= 100
-        && !/^(?:rows?|rnds?|rounds?)\s*#/.test(k);
+        && !rowStart.test(l) && !instruction.test(l);
     };
     // A running header that is also the first thing on page 1 is usually the pattern's name: keep that one.
     const first = pages[0] ? pages[0].filter(Boolean).slice(0, 2).find(l => repeated(l) && !/\d|©|copyright|rights|www\.|https?:|@|page/i.test(l)
       && (l.match(/[A-Za-z]{2,}/g) || []).length >= 2) : null;
-    return pages.map((lines, i) => lines.filter(l => !repeated(l) || (i === 0 && l === first && (lines.indexOf(l) === lines.indexOf(first)))).join('\n')).join('\n').trim();
+    return pages.map((lines, i) => {
+      const count = lines.filter(Boolean).length;
+      let position = 0;
+      return lines.filter((l, index) => {
+        if (!l) return true;
+        position++;
+        if (position > 3 && position <= count - 3) return true;
+        return !repeated(l) || (i === 0 && l === first && index === lines.indexOf(first));
+      }).join('\n');
+    }).join('\n').trim();
   }
 
   let libPromise = null;

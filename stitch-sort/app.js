@@ -204,8 +204,12 @@
     const defs = Object.fromEntries(key.map(k => [k.id, k.def]));
     const doneSet = new Set(state.done[hash(text)] || []);
 
-    let anyRow = false;
+    let anyRow = false, summaryNumber = 0;
     for (const e of result.entries) {
+      if (e.folded) {
+        if (e.summary) rowsEl.appendChild(instructionSummary(e.summary, text, ++summaryNumber));
+        continue;
+      }
       if (e.kind === 'row') { anyRow = true; rowsEl.appendChild(rowEl(e, result, defs, doneSet, text)); }
       else rowsEl.appendChild(otherEl(e, result));
     }
@@ -217,11 +221,35 @@
 
     // key
     $('keyBox').classList.toggle('hidden', !key.length);
-    for (const k of key) {
-      $('key').appendChild(el('dt', null, k.abbr));
-      $('key').appendChild(el('dd', null, k.def));
+    $('keySearch').value = '';
+    $('keyEmpty').classList.add('hidden');
+    for (const group of StitchSort.groupGlossary(key)) {
+      const section = el('section', 'term-group');
+      const list = el('dl');
+      for (const k of group.items) {
+        const pair = el('div', 'term-pair');
+        pair.append(el('dt', null, k.abbr), el('dd', null, k.def));
+        list.appendChild(pair);
+      }
+      section.append(el('h3', null, group.label), list);
+      $('key').appendChild(section);
     }
   }
+
+  $('keySearch').addEventListener('input', () => {
+    const query = $('keySearch').value.trim().toLowerCase();
+    let matches = 0;
+    for (const section of $('key').children) {
+      let any = false;
+      for (const pair of section.querySelectorAll('.term-pair')) {
+        const match = [section.firstChild, ...pair.children].some(node => node.textContent.toLowerCase().includes(query));
+        pair.classList.toggle('filtered', !match);
+        if (match) { matches++; any = true; }
+      }
+      section.classList.toggle('filtered', !any);
+    }
+    $('keyEmpty').classList.toggle('hidden', matches > 0);
+  });
 
   function renderInfo(info) {
     $('infoBox').classList.toggle('hidden', !info);
@@ -238,20 +266,25 @@
       $('infoFields').appendChild(dt);
       const dd = el('dd');
       if (f.items.length > 1 || (f.details && f.details.some(d => d.length))) {
-        const ul = el('ul');
         // Highlight the size being shown ("M: 97-108 cm / …").
         const chosen = f.label === 'Sizes' && last.sizes && last.sizes.labelKind === 'name' ? last.sizes.labels[last.sizes.index] : null;
-        f.items.forEach((x, i) => {
-          const more = f.details && f.details[i];
-          if (!more || !more.length) { ul.appendChild(el('li', chosen && (x.startsWith(chosen + ':') || x.startsWith(chosen + ' (')) ? 'on' : null, x)); return; }
-          // A stitch the pattern explains at length ("idi" and its steps): folded under its name.
-          const li = el('li'), det = el('details', 'info-more');
-          det.appendChild(el('summary', null, x));
-          more.forEach(t => det.appendChild(el('p', null, t)));
-          li.appendChild(det);
-          ul.appendChild(li);
-        });
-        dd.appendChild(ul);
+        const items = f.items.map((x, i) => ({ x, i, abbr: f.terms?.[i] }));
+        const groups = f.terms ? StitchSort.groupGlossary(items) : [{ items }];
+        for (const group of groups) {
+          if (groups.length > 1) dd.appendChild(el('h3', 'term-label', group.label));
+          const ul = el('ul');
+          group.items.forEach(({ x, i }) => {
+            const more = f.details && f.details[i];
+            if (!more || !more.length) { ul.appendChild(el('li', chosen && (x.startsWith(chosen + ':') || x.startsWith(chosen + ' (')) ? 'on' : null, x)); return; }
+            // A stitch the pattern explains at length ("idi" and its steps): folded under its name.
+            const li = el('li'), det = el('details', 'info-more');
+            det.appendChild(el('summary', null, x));
+            more.forEach(t => det.appendChild(el('p', null, t)));
+            li.appendChild(det);
+            ul.appendChild(li);
+          });
+          dd.appendChild(ul);
+        }
       } else dd.textContent = f.value;
       $('infoFields').appendChild(dd);
     });
@@ -335,6 +368,56 @@
     const span = el('span', 'st ' + (s.cls || ''), s.text);
     if (s.key && defs[s.key]) span.title = defs[s.key];
     return span;
+  }
+
+  function instructionSummary({ setupText, start, target, total, original, measurement, steps, annotations }, text, number) {
+    const li = el('li', 'shaping-summary');
+    if (setupText) li.appendChild(el('p', 'note', setupText));
+    const figures = el('div', 'figures');
+    for (const [label, value] of measurement ? [measurement] : [['Starting stitches', start], [steps ? 'Body stitches' : 'Target stitches', target], ['Total rounds', total]]) {
+      if (value == null) continue;
+      const fig = el('span', 'fig');
+      fig.append(el('span', 'fig-l', label), el('span', 'fig-v', String(value)));
+      figures.appendChild(fig);
+    }
+    const details = el('details');
+    const toggle = el('summary', null, 'Show original instructions');
+    details.appendChild(toggle);
+    details.addEventListener('toggle', () => {
+      toggle.textContent = details.open ? 'Hide original instructions' : 'Show original instructions';
+    });
+    original.forEach(line => details.appendChild(el('p', 'note', line)));
+    if (figures.childElementCount) li.appendChild(figures);
+    if (steps) {
+      const h = hash(text);
+      const group = 'steps-' + number + '-' + hash(original.join('\n'));
+      steps.forEach((step, index) => {
+        const label = el('label', 'work-step');
+        const box = el('input');
+        box.type = 'checkbox';
+        const id = group + '-' + index;
+        box.checked = (state.done[h] || []).includes(id);
+        box.addEventListener('change', () => {
+          const done = new Set(state.done[h] || []);
+          if (box.checked) done.add(id);
+          else done.delete(id);
+          state.done[h] = [...done];
+          save();
+        });
+        label.append(box, el('span', null, step));
+        li.appendChild(label);
+        for (const note of annotations?.[index] || []) {
+          if (note.tip) li.appendChild(el('p', 'note step-tip', note.tip));
+          else {
+            const badges = el('div', 'figures');
+            badges.append(...otherEl(note.figures).children);
+            li.appendChild(badges);
+          }
+        }
+      });
+    }
+    li.appendChild(details);
+    return li;
   }
 
   function otherEl(e, result) {

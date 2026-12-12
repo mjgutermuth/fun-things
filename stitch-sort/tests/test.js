@@ -421,6 +421,8 @@ test('pdf: a line repeated on most pages (running footer) is dropped', () => {
   const pages = [1, 2, 3, 4].map(n => [`Row ${n}: knit.`, 'Purl 1 row.', 'Knit 2 rows.', 'Work even.', `©2015 Someone\tMy Pattern ~ ${n}`]);
   const text = PDF.pagesToText(pages);
   assert.ok(!/My Pattern/.test(text));
+  assert.equal(text.split('\n').filter(l => l === 'Work even.').length, 4);
+  assert.equal(text.split('\n').filter(l => l === 'Purl 1 row.').length, 4);
   assert.equal(text.split('\n').filter(l => /^Row \d/.test(l)).length, 4, 'rows are never dropped');
 });
 
@@ -621,8 +623,214 @@ test('flat rows then rounds: each row\'s own word decides', () => {
 });
 
 log('pdf text');
+test('glossary: categories sort terms without losing custom definitions', () => {
+  const entries = [{ abbr: 'SSK' }, { abbr: 'k2tog' }, { abbr: 'PM' }, { abbr: 'custom', def: 'special' }, { abbr: 'K' }];
+  const groups = S.groupGlossary(entries);
+  assert.deepEqual(groups.map(g => g.label), ['Basic stitches', 'Decreases', 'Markers & orientation', 'Other terms']);
+  assert.deepEqual(groups[1].items.map(x => x.abbr), ['k2tog', 'SSK']);
+  assert.equal(groups[3].items[0].def, 'special');
+  assert.equal(entries[0].abbr, 'SSK');
+});
+
+test('glossary: crochet terminology changes preserve groups', () => {
+  for (const terms of ['us', 'uk']) {
+    const key = S.buildKey({ terms, used: new Set(['c:sc', 'c:inc', 'c:dc2tog', 'x:blo']) });
+    const groups = S.groupGlossary(key);
+    assert.deepEqual(groups.map(g => g.label), ['Basic stitches', 'Increases', 'Decreases', 'Stitch placement']);
+    assert.equal(groups[0].items[0].abbr, terms === 'uk' ? 'dc' : 'sc');
+  }
+});
+test('pickup lists: separate actions with a checked total and decimal measurement', () => {
+  for (const total of [15, 16]) {
+    const r = result(['EDGING', 'Pick up and knit along the edge:',
+      'Pick up across short edge: 5 sts', 'Pick up across long edge: 10 sts',
+      'Total stitches picked up: ' + total + ' sts', 'Work until desired height.',
+      'Border height: .5 in. (1.27 cm)', 'Bind off loosely.'].join('\n'));
+    const list = r.entries.find(e => e.summary).summary;
+    assert.equal(list.steps.length, 4);
+    const check = list.annotations[1][0].figures.items[0];
+    assert.equal(check.have, 15);
+    assert.equal(check.ok, total === 15);
+    assert.equal(list.annotations[2][0].figures.items[0].value, '0.5 in. (1.27 cm)');
+  }
+});
+
+test('repeat-piece reminders and finishing actions keep references separate', () => {
+  const r = result(['SECOND STRAP', 'Complete this strap as you did the first one.',
+    'FINISH', 'If you find gaps, use yarn to close them.', 'Weave in ends but do not trim.',
+    'Wet block. After drying, snip the ends.', 'NOTES', '1. Example, Craft Book, 2017.'].join('\n'));
+  const groups = r.entries.filter(e => e.summary);
+  assert.equal(groups[0].summary.steps.length, 1);
+  assert.equal(groups[1].summary.steps.length, 4);
+  assert.ok(r.entries.some(e => !e.folded && /Craft Book/.test(e.text)));
+});
+test('star blocks: zero repeats still works the first pass', () => {
+  const r = result('CO 20.\nBORDER\n*K2tog, knit to last 2 sts, SSK…\n…then K 2 rnds…\n… then repeat from * 0 times.\nSt count: 18 sts');
+  const list = r.entries.find(e => e.summary).summary;
+  assert.deepEqual(list.steps, ['Round 1 — K2tog, knit to last 2 sts, SSK', 'Round 2 — Knit.', 'Round 3 — Knit.']);
+  assert.ok(list.original[2].includes('0 times'));
+});
+
+test('star blocks: additional repeats include every plain row', () => {
+  const r = result('CO 20.\n*Purl across...\n...then knit 1 row...\n...then rep from * 2 more times.');
+  const list = r.entries.find(e => e.summary).summary;
+  assert.equal(list.steps.length, 6);
+  assert.equal(list.steps[4], 'Row 5 — Purl across');
+});
+
+test('checklists depend on actions, independent of section and craft', () => {
+  for (const heading of ['FINISHING', 'POCKET', 'STRAP']) {
+    for (const craft of ['knit', 'crochet']) {
+      const r = result([heading, 'Thread a needle with matching yarn.',
+        'Sew the edges together. Leave a long tail.', 'Optional: add a button.',
+        'Weave in the ends.'].join('\n'), { craft });
+      const list = r.entries.find(e => e.summary)?.summary;
+      assert.deepEqual(list.steps, ['Thread a needle with matching yarn.', 'Sew the edges together.', 'Leave a long tail.', 'Weave in the ends.']);
+      assert.ok(list.annotations[2][0].tip.includes('button'));
+    }
+  }
+});
+
+test('prose checklists attach pickups and distances to the relevant action', () => {
+  const r = result(['BORDER', 'Place stitches on needle. Pick up and knit along edge. Leave a tail.',
+    'Sts to pick up: 12 sts', 'St count: 30 sts', 'K in the rnd without shaping.',
+    'Distance from edge: 2 in. (5 cm)', 'P 1 rnd.'].join('\n'));
+  const list = r.entries.find(e => e.summary)?.summary;
+  assert.equal(list.annotations[1][0].figures.items[1].value, '30 sts');
+  assert.equal(list.annotations[3][0].figures.items[0].value, '2 in. (5 cm)');
+  assert.equal(list.steps[4], 'Purl 1 round.');
+});
+function splitExample(n) {
+  return result([
+    'CO 40.', 'Rnd 1: K5, pm, k8, pm, k14, pm, k8, pm, k5.',
+    'DIVIDE', 'Remove beginning of round marker.',
+    'Knit to first marker and place right sleeve on holder.',
+    'Right underarm cast on: 6 sts',
+    'Remove marker and knit across back.',
+    'Place left sleeve on waste yarn.',
+    'Cast on for underarm, place marker, then cast on again.',
+    'Left underarm CO before marker: 2 sts',
+    'Left underarm CO after marker: 4 sts',
+    'St count: ' + n + ' sts', 'body', 'K until desired length.',
+    'Length from shoulder: 20 cm', 'Rnd 1: Knit.'
+  ].join('\n'));
+}
+
+test('split: hold sleeves, add both underarms and carry the count forward', () => {
+  const r = splitExample(36);
+  const split = r.entries.find(e => e.summary)?.summary;
+  assert.equal(split.target, 36);
+  assert.ok(split.steps.some(s => s.includes('8 right sleeve')));
+  assert.equal(r.entries.filter(e => e.kind === 'row').pop().count, 36);
+  assert.ok(r.entries.some(e => e.summary?.measurement?.[1] === '20 cm'));
+});
+
+test('split: do not hide instructions when totals disagree', () => {
+  const r = splitExample(38);
+  assert.ok(r.entries.some(e => e.kind === 'warning' && /36 body stitches/.test(e.text)));
+  assert.ok(r.entries.some(e => !e.folded && /right sleeve on holder/.test(e.text)));
+});
+
+test('measured ribbing keeps both units and does not invent rounds', () => {
+  const r = result('CO 30.\nHEM\nWork in 2x1 ribbing until desired length.\nLength: 2 in. (5 cm)\nBind off loosely.');
+  const rib = r.entries.find(e => e.summary)?.summary;
+  assert.equal(rib.measurement[1], '2 in. (5 cm)');
+  assert.ok(rib.steps[0].includes('K2, P1'));
+  assert.equal(rib.steps[1], 'Bind off loosely.');
+  assert.ok(!r.entries.some(e => e.kind === 'row'));
+});
+
+function shapingExample(total) {
+  return [
+    'CO 12.', 'Row 1: K3, pm, k6, pm, k3.',
+    'CO before marker: 2 sts', 'CO after marker: 3 sts',
+    'Join in the round, then knit 1 round.',
+    'Inc rnd using kfb: *k to 1 st before marker, kfb, sm, kfb, repeat from * 1 time more, k to end.',
+    'All non-inc rnds: k around.', 'Begin with an inc rnd.',
+    'Work an inc rnd every 2 rnds.',
+    'Increases: 3 inc rnds', 'Total rounds: ' + total + ' rnds total',
+    'St count total: 29 sts'
+  ].join('\n');
+}
+
+test('shaping: cast on across the join and increase at existing markers', () => {
+  const r = result(shapingExample(6));
+  const rounds = r.entries.filter(e => e.isRound);
+  assert.deepEqual(rounds.map(e => e.count), [17, 21, 21, 25, 25, 29]);
+  rounds.forEach(e => assert.deepEqual(e.warnings, []));
+  assert.equal(rounds[5].expected, 29);
+  const summary = r.entries.find(e => e.summary).summary;
+  assert.deepEqual([summary.start, summary.target, summary.total], [17, 29, 6]);
+  assert.ok(summary.original.some(line => line.includes("every 2 rnds")));
+  assert.ok(summary.setupText.includes("Cast on 2 sts"));
+});
+
+test('shaping: retain notes and flag conflicting totals', () => {
+  const r = result(shapingExample(9));
+  assert.ok(r.entries.some(e => e.kind === 'warning' && /interval/.test(e.text)));
+  assert.ok(!r.entries.some(e => e.isRound));
+});
+
+test('shaping: missing setup keeps readable instructions without invented counts', () => {
+  const r = result(shapingExample(6).split('\n').slice(2).join('\n'));
+  const rounds = r.entries.filter(e => e.isRound);
+  assert.equal(rounds.length, 6);
+  assert.equal(rounds[1].count, null);
+  assert.ok(S.renderRow(rounds[1], r)[0].text.includes('kfb'));
+});
+
+test('changing the title and byline preserves the instructions', () => {
+  const parse = (title, author) => result([
+    title, 'by ' + author, 'Yarn: Wool', 'Needles: 4 mm', 'CO 4.', 'R1: K2, P2.', 'R2: P2, K2.'
+  ].join('\n'));
+  const a = parse('Sample One', 'Alex Example');
+  const b = parse('Another Title', 'Sam Example');
+  assert.equal(a.info.title, 'Sample One');
+  assert.equal(b.info.title, 'Another Title');
+  assert.equal(a.entries.filter(e => e.kind === 'row').length, 2);
+  assert.deepEqual(a.entries, b.entries);
+});
+
 
 const it = (str, x, y, w, h = 10) => ({ str, transform: [h, 0, 0, h, x, y], width: w, height: h });
+const pdfLabels = ['Row #', 'R#', 'R. #', 'Row # (RS)', 'Rnd #', 'Round #', '#'];
+for (const label of pdfLabels) {
+  const row = (n, body) => label.replace('#', n) + ': ' + body;
+  test('pdf: columns of short instructions ' + label, () => {
+    for (const body of ['K8, P2.', 'Sc 10.', 'Knit across all stitches.']) {
+      for (const h of [8, 10, 12]) {
+        const expected = Array.from({ length: 12 }, (_, i) => row(i + 1, body));
+        const items = expected.map((s, i) => it(s, i < 6 ? 45 : 310, 700 - i % 6 * h * 1.4, 170, h));
+        assert.deepEqual(PDF.itemsToLines(items, 595).filter(Boolean), expected);
+      }
+    }
+  });
+  test('pdf: repeated page edges keep ' + label + ' through stitch counting', () => {
+    const rows = [1, 2, 3, 4, 5, 6].map(i => row(i, 'K2, P2.'));
+    const pages = [0, 2, 4].map(i => ['Page ' + i, rows[i], rows[i + 1], '© 2025']);
+    const text = PDF.pagesToText(pages);
+    assert.equal(text, rows.join('\n'));
+    const parsed = result('CO 4.\n' + text).entries.filter(e => e.kind === 'row');
+    assert.deepEqual(parsed.map(e => e.count), [4, 4, 4, 4, 4, 4]);
+  });
+}
+
+test('pdf: matching margin text in the body survives', () => {
+  const pages = [1, 2, 3].map(n => ['Row 1', 'Row 2', 'Row 3', 'Section 8', 'Row 4', 'Row 5', 'Section ' + n]);
+  assert.deepEqual(PDF.pagesToText(pages).match(/Section \d/g), Array(3).fill('Section 8'));
+});
+
+test('pdf: ordinal rounds survive repeated margins', () => {
+  const rows = [4, 5, 6].map(n => n + 'th round: K4.');
+  assert.equal(PDF.pagesToText(rows.map(r => [r])), rows.join('\n'));
+});
+
+test('pdf: numeric size columns stay beside their labels', () => {
+  const items = [];
+  for (let i = 0; i < 6; i++) items.push(it('Row ' + i + ': K2.', 40, 700-i*14, 100), it('40 50 sts', 320, 700-i*14, 80));
+  assert.equal(PDF.itemsToLines(items, 595).length, 6);
+});
+
 
 test('pdf: pieces on one baseline join into a line, top to bottom', () => {
   const lines = PDF.itemsToLines([
