@@ -281,7 +281,7 @@ Fasten off, leaving a long tail. Weave through front loops and pull tight.`,
         const chosen = f.label === 'Sizes' && last.sizes && last.sizes.labelKind === 'name' ? last.sizes.labels[last.sizes.index] : null;
         f.items.forEach((x, i) => {
           const more = f.details && f.details[i];
-          if (!more || !more.length) { ul.appendChild(el('li', chosen && x.startsWith(chosen + ':') ? 'on' : null, x)); return; }
+          if (!more || !more.length) { ul.appendChild(el('li', chosen && (x.startsWith(chosen + ':') || x.startsWith(chosen + ' (')) ? 'on' : null, x)); return; }
           // A stitch the pattern explains at length ("idi" and its steps): folded under its name.
           const li = el('li'), det = el('details', 'info-more');
           det.appendChild(el('summary', null, x));

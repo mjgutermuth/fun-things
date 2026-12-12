@@ -499,6 +499,30 @@ test('template + chart: rows written out with the chart repeated between the edg
   try { hito = pdfText('private/hitofude.pdf.json'); } catch (e) { /* optional */ }
   let raglan = null;
   try { raglan = pdfText('private/raglan.pdf.json'); } catch (e) { /* optional */ }
+  let pika = null;
+  try { pika = pdfText('private/pikachu.pdf.json'); } catch (e) { /* optional */ }
+  if (pika) test('[private] pikachu PDF: one copy per size, ordinal rounds, side box, shadow headings', () => {
+    assert.ok(!/BRIM:BRIM|SHORT OVERVIEWSHORT/.test(pika), 'shadowed headings drawn once');
+    assert.ok(/the hat\.\n\n(?:\s*\n)*Adult/.test(pika) || pika.indexOf('Sew the pom pom') > pika.indexOf('Fasten securely'), 'pom pom box after the rounds');
+    for (const size of [0, 1]) {
+      const r = result(pika, { size });
+      assert.deepEqual(r.sizes.labels, ['Child', 'Adult']);
+      const heads = r.entries.filter(e => e.kind === 'heading').map(e => e.text);
+      assert.equal(heads.filter(h => h === 'BRIM').length, 1, 'only the chosen size');
+      assert.ok(heads.includes(size ? "ADULT (22-24'/56-60 cm)" : "CHILD (20-21'/50-53 cm)"));
+      const rr = r.entries.filter(e => e.kind === 'row');
+      rr.forEach(e => assert.deepEqual(e.warnings, [], S.rowLabel(e, r)));
+      assert.equal(r.entries.find(e => e.kind === 'castOn').n, 87);
+      assert.deepEqual(rr.map(e => e.num), [1, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54]);
+      assert.deepEqual(rr.slice(1).map(e => e.count), [88, 88, 80, 80, 72, 72, 64, 64, 56, 56, 48, 48]);
+      assert.ok(r.entries.some(e => e.kind === 'check' && e.n === 96 && e.ok === true), 'rib + inc 9 = 96');
+      assert.ok(r.assumptions.some(a => /two Round 46s/.test(a)));
+    }
+    const r = result(pika);
+    assert.equal(r.info.title, 'VetkaKnit Pikachu Pokemon Hat');
+    assert.deepEqual(r.info.fields.map(f => f.label), ['Sizes', 'Gauge', 'Materials', 'Colors', 'Abbreviations']);
+    assert.deepEqual(r.info.fields[4].items, ['Inc = Increase 1 yarn over']);
+  });
   if (raglan) test('[private] raglan PDF: size tables read per size, no warnings, info box filled', () => {
     for (let i = 0; i < 5; i++) {
       const r = result(raglan, { size: i });
@@ -529,7 +553,7 @@ test('template + chart: rows written out with the chart repeated between the edg
   if (hito) test('[private] hitofude PDF: sizes named, Chart A read, schematic dropped', () => {
     const r = result(hito);
     // The capitals title on line 1 doesn't end the info before "SIZES:" (byline and blurb come between).
-    assert.equal(r.info.title, 'HITOFUDECARDIGAN');
+    assert.equal(r.info.title, 'Hitofude Cardigan');
     assert.deepEqual(r.info.fields.map(f => f.label), ['Designer', 'Sizes', 'Finished measurements', 'Yarn', 'Needles', 'Notions', 'Gauge']);
     assert.deepEqual(r.sizes.labels, ['XS', 'S', 'M', 'L', 'XL', 'XXL']);
     assert.deepEqual(r.missingCharts, ['B', 'C', 'D', 'E']);

@@ -124,6 +124,8 @@
     // "work as established (knitting the knit sts and purling the purl sts) to last 7 sts": the aside only explains §est.
     s = s.replace(/§est\s*\(\s*(?:k|p|knit|purl)[a-z]*\b[^)]*\)/g, '§est');
 
+    // "work 2x1 rib (k2, p1) around": the stitches in brackets are the rib.
+    s = s.replace(/\b(?:work(?:ing)?\s+)?(?:in\s+)?(?:\d+\s*x\s*\d+\s+)?rib(?:bing)?\s*\(\s*((?:[kp]\d*\s*,?\s*)+)\)/g, '*$1, rep from *');
     s = s.replace(/\b([ct]\d+[fblr])\.p\b/g, '$1p');   // "c4r.p": the dot isn't a full stop
     s = s.replace(/\b([ct]\d+[fblr]p?)\s*x\s*(\d+)\b/g, '($1) x$2');
     s = s.replace(/\bmaker\b/g, 'marker')
@@ -555,7 +557,35 @@
     return { count, labels };
   }
 
+  /**
+   * Sizes written as separate copies of the pattern: "SIZE / Child (20-21") / Adult (22-24")" up top,
+   * then a "Child (…)" section and an "Adult (…)" section with the full instructions for each.
+   * Returns where each section starts, so only the chosen one is shown.
+   */
+  function sizeSections(text) {
+    const lines = text.replace(/\r/g, '').split('\n').map(l => l.trim());
+    const at = lines.findIndex(l => /^sizes?\s*:?$/i.test(l));
+    if (at < 0) return null;
+    const ENTRY = /^([A-Z][A-Za-z]*(?:[ -][A-Za-z]+){0,2})\s*\(([^)]*)\)\.?$/;
+    const names = [];
+    for (const l of lines.slice(at + 1)) {
+      const m = l.match(ENTRY);
+      if (!m) break;
+      names.push(m[1]);
+    }
+    if (names.length < 2 || !distinct(names)) return null;
+    const esc = n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const starts = names.map(n => {
+      const re = new RegExp(`^${esc(n)}\\s*(?:\\([^)]*\\))?\\s*:?$`, 'i');
+      return lines.findIndex((l, i) => i > at + names.length && re.test(l));
+    });
+    if (starts.some(i => i < 0) || starts.some((v, i) => i && v <= starts[i - 1])) return null;
+    return { names, starts, lines };
+  }
+
   function detectSizes(text) {
+    const sections = sizeSections(text);
+    if (sections) return { count: sections.names.length, labels: sections.names, labelKind: 'name', sections: true };
     const counts = {};
     const re = new RegExp(SIZE_SRC, 'g');
     let m;
@@ -643,6 +673,21 @@
     return groups[0].vals.map(v => `${v} sts`);
   }
 
+  /** Keep only the chosen size's copy of the instructions (and whatever comes after the last copy). */
+  function pickSizeSection(text, idx) {
+    const { starts, lines } = sizeSections(text);
+    const last = starts.length - 1;
+    // The last copy ends where the first one did: at the same closing line ("the hat.").
+    const firstEnd = lines.slice(starts[0], starts[1]).filter(Boolean).pop();
+    let lastEnd = lines.findIndex((l, i) => i > starts[last] && l === firstEnd);
+    lastEnd = lastEnd < 0 ? lines.length : lastEnd + 1;
+    const ends = starts.map((s, i) => i < last ? starts[i + 1] : lastEnd);
+    // The heading in capitals, so it reads as a heading and ends the pattern info: "CHILD (20-21'/50-53 cm)".
+    const block = lines.slice(starts[idx], ends[idx]);
+    block[0] = block[0].replace(/^[^(]+/, w => w.toUpperCase());
+    return [...lines.slice(0, starts[0]), '', ...block, '', ...lines.slice(lastEnd)].join('\n');
+  }
+
   function applySize(text, idx, count) {
     // Size tables first: keep the chosen column. "3.75 (9.5) … in. (cm)" → "3.75 in. (9.5 cm)".
     const pick = r => {
@@ -683,6 +728,9 @@
     if (/^[\s\d¼½¾⅛⅜⅝⅞→←↑↓<>\-–—|.]+$/.test(l)) return 'chart numbers';
     if (/^(?:page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\|\s*page\b|©|copyright\b|all\s+rights\s+reserved|www\.|https?:\/\/)/i.test(l)) return 'page clutter';
     if (/^Sizes?$/.test(l)) return 'page clutter';   // a size table's column header
+    // Chart titles and labels left from a chart picture: "A 3 – A 3 (option)", "12-st rep – 12-st rep"
+    const CH = '(?:chart\\s+)?[A-Z]\\s?\\d{1,2}(?:\\s*\\([^)]*\\))?|\\d+-st(?:itch)?\\s+rep(?:eat)?';
+    if (new RegExp(`^(?:${CH})(?:\\s*[–—\\t]\\s*(?:${CH}))*$`).test(l)) return 'chart labels';
     // A footer repeated on every page: "PatternName ver_1. © 2013 by Designer. All Rights Reserved. Page 2/5"
     if (l.length <= 200 && (/©|\ball\s+rights\s+reserved\b/i.test(l) || /\bpage\s+\d+\s*(?:\/|of)\s*\d+\s*$/i.test(l))) return 'page clutter';
     // An abbreviation list ("k2tog … knit 2 together"): the key below the rows already covers these.
@@ -721,6 +769,7 @@
     ['Sizes', /sizes?|to\s+fit/],
     ['Finished measurements', /finished\s+(?:measurements?|sizes?|dimensions?)|measurements?|dimensions?/],
     ['Yarn', /yarns?/],
+    ['Colors', /colou?rs?/],
     ['Needles', /needles?/],
     ['Hook', /hooks?/],
     ['Notions', /notions|other\s+materials/],
@@ -730,7 +779,7 @@
     ['Designer', /designer|designed\s+by/],
     ['Techniques', /techniques?(?:\s+used)?|skills?(?:\s+used|\s+needed)?/],
     ['Reading charts', /reading\s+(?:the\s+)?charts?|how\s+to\s+read\s+(?:the\s+)?charts?|chart\s+notes?/],
-    ['Abbreviations', /abbreviations?|abbrev\.?|glossary/],
+    ['Abbreviations', /abbreviations?|abbrev\.?|(?:stitch\s+|stich\s+)?glossary/],
   ];
   const INFO_LABEL_SRC = INFO_FIELDS.map(([, re]) => re.source).join('|');
   // "YARN: …", or a heading that is just the label ("NEEDLES", "Gauge").
@@ -755,7 +804,14 @@
     const LABEL = /^([A-Z][A-Za-z-]*(?:\s+[A-Za-z-]+){0,4})\s*:/;
     let end = 0, inAbbr = false, fieldLines = 1, curField = null;
     // A section heading ("GET READY", "GET SET") among the info doesn't end it if an info label follows soon.
-    const infoSoon = i => lines.slice(i + 1, i + 4).some(x => INFO_START.test(x));
+    // (A short overview paragraph can come first: "SHORT OVERVIEW / The hat is worked… / SIZE".)
+    const infoSoon = i => {
+      for (const x of lines.slice(i + 1, i + 9)) {
+        if (INFO_START.test(x)) return true;
+        if (parseHeader(x) || parseCastOn(x, craft)) return false;
+      }
+      return false;
+    };
     while (end < lines.length) {
       const l = lines[end];
       const heading = isHeadingLine(l) && !INFO_START.test(l);
@@ -765,7 +821,8 @@
       if (!inAbbr && (parseHeader(l) || parseCastOn(l, craft))) break;
       if (heading || /^notes?\s*:/i.test(l)) break;
       const lm = l.match(LABEL);
-      const im = l.match(INFO_START);
+      let im = l.match(INFO_START);
+      if (im && yarnColor(l, curField)) { im = null; fieldLines++; end++; continue; }
       if (im) { inAbbr = /^(?:abbrev|glossary)/i.test(l); curField = infoLabel(im[1]); fieldLines = l.slice(im[0].length).trim() ? 1 : 0; }
       // An unknown "Label :" ends the info, unless it opens the field just started ("YARN" / "Samples were knitted in:").
       else if (lm && fieldLines > 0 && !(curField && infoLabel(lm[1].split(/\s+/)[0]) === curField)   // "Yarn required:" under YARN
@@ -779,7 +836,7 @@
     const info = { title: null, about: [], fields: [] };
     let field = null;
     head.forEach((l, i) => {
-      const m = l.match(INFO_START);
+      const m = !(field && yarnColor(l, field.label)) && l.match(INFO_START);
       if (m) {
         const label = infoLabel(m[1]);
         const value = l.slice(m[0].length).trim();
@@ -809,6 +866,8 @@
       }
     });
     info.fields = info.fields.filter(f => f.lines.length);
+    // One CamelCase word lost its space in the PDF ("HitofudeCardigan").
+    if (info.title && /^(?:[A-Z][a-z]{2,}){2,}$/.test(info.title)) info.title = info.title.replace(/([a-z])([A-Z])/g, '$1 $2');
     info.fields.forEach(f => {
       f.value = f.lines.join(' ').replace(/\s+/g, ' ').trim();
       // Each printed line is its own item, then split further where it makes sense.
@@ -845,9 +904,11 @@
    * lines ("Step 1: …") stay with it as details.
    */
   function trimAbbreviations(f) {
-    const ENTRY = /^([^\s:–—]{1,14})\s*(?:[–—-]|:)\s+(.+?):?$/;
+    const ENTRY = /^([^\s:–—=]{1,14})\s*(?:[–—-]\s|:\s|=\s*)\s*(.+?):?$/;
     const entries = [];
-    for (const l of f.lines) {
+    // Two entries joined on one line: "Rem =Remain(ing) st(s) = Stitch(es)"
+    const split = f.lines.flatMap(l => (l.match(/=/g) || []).length > 1 ? l.split(/\s+(?=[^\s=]{1,12}\s*=)/) : [l]);
+    for (const l of split) {
       const m = l.match(ENTRY);
       if (m && /^[\w(*]/.test(m[1]) && !/^(?:step|option|or)$/i.test(m[1])) entries.push({ abbr: m[1], def: m[2], line: l, details: [] });
       else if (entries.length) entries[entries.length - 1].details.push(l.replace(/^-?OR-\s*/, 'Or ').replace(/^\s*(\w)/, (_, c) => c.toUpperCase()));
@@ -858,7 +919,8 @@
       if (!e.abbr) return true;
       const ours = knownDef(e.abbr);
       if (ours == null) return true;           // not one we explain
-      if (ours === '') return false;           // a plain word: "cm", "RS"
+      // A plain word spelled out ("cm – centimeters", "RS – right side") goes; "Inc = Increase 1 yarn over" says how, so it stays.
+      if (ours === '') return e.def.replace(/\([^)]*\)/g, '').trim().split(/\s+/).length > 3;
       if (e.details.length) return true;       // the pattern explains its own way of doing it
       const have = new Set((ours.match(/[A-Za-z]{4,}/g) || []).map(stem));
       return (e.def.match(/[A-Za-z]{4,}/g) || []).some(w => !SAME_WORDS.test(w) && !have.has(stem(w)));
@@ -867,6 +929,11 @@
     f.details = keep.map(e => e.details);
     f.value = f.items.join('; ');
     if (keep.length < entries.length) f.of = 'only ones not in the key';
+  }
+
+  // "Color: English Rose (shown in size 2)" under a yarn is that yarn's colour, not a COLORS section.
+  function yarnColor(l, field) {
+    return field === 'Yarn' && /^colou?rs?\s*:\s*\S/i.test(l) && !/^COLOU?RS?\b/.test(l);
   }
 
   /** Split s at each separator match that sits outside parentheses. */
@@ -953,7 +1020,7 @@
     const deco = l.match(/^(?:<>|<|~+|\*{2,}|={2,}|-{2,})\s*([^<>~*=]{1,40}?)\s*(?:<>|>|~+|\*{2,}|={2,}|-{2,})$/);
     if (deco) return deco[1].toUpperCase();
     const words = l.split(' ');
-    if (l.length <= 50 && words.length <= 7 && !/[.!?,;()]/.test(l) && words.some(w => /[a-z][A-Z]/.test(w) && !/^(?:Mc|Mac|O')/.test(w))
+    if (l.length <= 50 && words.length <= 7 && !/[.!?,;()]/.test(l) && words.some(w => /[a-z][A-Z]/.test(w) && !/^(?:Mc|Mac|O')/.test(w) && !/^(?:[A-Z][a-z]{2,})+$/.test(w))
       && !parseHeader(l)) return l.toUpperCase();
     return l;
   }
@@ -1028,7 +1095,8 @@
         const next = raw[i + 1];
         if (bullet[i + 1] || cell0[i] || (para[i + 1] && !overJunk)) break;
         if (parseHeader(next) || (isHeadingLine(next) && !/^[A-Z]+\.?$/.test(next))) break;
-        if (INFO_START.test(next) || /^(?:Cast on|CO)\s+\d/.test(next)) break;
+        if ((INFO_START.test(next) && !/^Colou?rs?\s*:/.test(next)) || /^(?:Cast on|CO)\s+\d/.test(next)) break;   // ("Color: English Rose" carries on a yarn)
+        if (/^by\s+[A-Z][\w'’.-]*(?:\s+[A-Z][\w'’.-]*){0,3}$/.test(next) && !/[,;]$/.test(l)) break;   // a title, then "by Hiroko Fukatsu"
         if (/^[A-Z][A-Za-z-]*(?:\s+[A-Za-z-]+){0,4}\s*:$/.test(next)) break;          // "Headband :" on its own
         if (parseHeader(l) && /^[A-Z][a-z]/.test(next) && !/,$/.test(l)) break;       // row, then "Bind-off all sts…"
         const wrapped = l.length >= 50 || /[,;\-–(]$/.test(l) || (/^[a-z]/.test(next) && !junkKind(next, craft));
@@ -1075,6 +1143,7 @@
       /[\s,.;:]*[(\[]\s*=?\s*(\d+)\s*(?:sts?|stitches|sc|hdc|dc|tr|st)?(?:\s*(?:total|in\s+total|on\s+(?:the\s+)?needles?|rem(?:ain)?(?:ing)?))?\s*[)\]]\.?\s*$/i,
       /\s*[-–—:]\s*(\d+)\s*(?:sts?|stitches|sc|hdc|dc)?\s*(?:rem(?:ain)?(?:ing)?|total|on\s+(?:the\s+)?needles?)?\.?\s*$/i,
       /[\s,.;]+(\d+)\s*(?:sts?|stitches)\s*(?:rem(?:ain)?(?:ing)?|on\s+(?:the\s+)?needles?)\.?\s*$/i,
+      /[.;]\s+(\d+)\s*(?:sts?|stitches)\.?\s*$/i,   // "Rep from * around. 88 sts."
     ];
     for (const re of res) {
       const m = body.match(re);
@@ -1085,6 +1154,9 @@
 
   function parseHeader(line) {
     let m;
+    // "43rd rnd: …", "1st rnd: Row 1: …" → "rnd 43: …", "rnd 1: …"
+    m = line.match(/^(\d+)(?:st|nd|rd|th)\s+(rows?|rnds?|rounds?)\s*(\((?:rs|ws)\))?\s*:\s*(?:(?:rows?|rnds?|rounds?)\s*\1\s*:\s*)?/i);
+    if (m) line = `${m[2]} ${m[1]}${m[3] ? ' ' + m[3] : ''}: ${line.slice(m[0].length)}`;
     m = line.match(/^(?:(?:on\s+)?(?:all|every)\s+(?:following\s+)?)?(rs|ws|right[- ]side|wrong[- ]side|even(?:[- ]numbered)?|odd(?:[- ]numbered)?)\s+(rows?|rnds?|rounds?)\s*(\([^)]*\))?\s*[:\-–—]\s*(.*)$/i);
     if (m) return { kind: 'default', filter: normFilter(m[1]), side: sideFrom(m[3]) || (/^(rs|ws|right|wrong)/i.test(m[1]) ? normFilter(m[1]) : null), round: /^r(?:n|ou)/i.test(m[2]), body: m[4] };
 
@@ -1168,6 +1240,10 @@
       return { n: +m[1], pickup: true };
     if ((m = line.match(/^(?:.*?\b)?(?:co|cast\s+on|caston)\s+(\d+)\s*(?:sts?|stitches)?/i)) && !/^(?:rows?|rnds?)\s*\d/i.test(line))
       return { n: +m[1] };
+    // "cast on US 4 (3.5mm) 87 stitches": the needle comes first
+    if ((m = line.match(/^(?:.*?\b)?(?:co|cast\s+on)\s+((?:[^.:]|\.(?=\d)){1,30}?)\s(\d+)\s*(?:sts|stitches)\b/i)) && !/^(?:rows?|rnds?)\s*\d/i.test(line)
+        && /\b(?:us|mm|needles?|size)\b|\d\s*mm/i.test(m[1]))
+      return { n: +m[2] };
     if ((m = line.match(/^(?:foundation(?:\s+(?:ch|chain|row))?\s*:?\s*)?(?:ch|chain)\s+(\d+)\s*\.?\s*(?:\(.*\))?\.?$/i)))
       return { n: +m[1], foundation: true };
     if (/^(?:make|start\s+with|begin\s+with|form|with\s+[^,]+,\s*make)\s+(?:a\s+)?(?:magic|adjustable)\s+(?:ring|loop)\.?$/i.test(line))
@@ -1227,7 +1303,10 @@
 
   function parseCheck(line) {
     const m = line.match(/\b(?:you\s+(?:should\s+)?(?:now\s+)?have|there\s+(?:are|should\s+be)|this\s+gives|leaving)\s+(\d+)\s+(?:sts|stitches)\b(?!\s+(?:left\s+)?(?:before|after|between|on\s+(?:the\s+)?(?:spare|right|left)))/i);
-    return m ? +m[1] : null;
+    if (m) return +m[1];
+    // "…inc 9 sts evenly across last rnd = 96 sts."
+    const eq = line.match(/(?:^|[^\d\s(])\s*=\s*(\d+)\s*(?:sts|stitches)\.?$/i);
+    return eq ? +eq[1] : null;
   }
 
   function sectionKey(name) {
@@ -1263,6 +1342,16 @@
       }
       if (h && h.kind === 'next') { sec.items.push({ type: 'next', ...h, raw: line }); continue; }
       if (h && h.kind === 'row') {
+        // A typo: "44th rnd, 46th rnd, 46th rnd, 47th rnd": the first 46 is really 45.
+        const n0 = h.nums[0], prevItem = sec.items[sec.items.length - 1];
+        if (h.nums.length === 1 && sec.table[n0] && n0 === sec.maxNum && !sec.table[n0 - 1] && sec.table[n0 - 2]
+            && prevItem && prevItem.type === 'rowdef' && prevItem.nums.length === 1 && prevItem.nums[0] === n0) {
+          const word = h.round ? 'Round' : 'Row';
+          prevItem.nums = [n0 - 1];
+          sec.table[n0 - 1] = prevItem.def;
+          delete sec.table[n0];
+          sec.items.push({ type: 'assume', text: `The pattern has two ${word} ${n0}s and no ${word} ${n0 - 1}, so I read the first ${word} ${n0} as ${word} ${n0 - 1}.` });
+        }
         if (sec.table[h.nums[0]] && h.nums[0] <= sec.maxNum) newSection(null);
         const nums = h.nums;
         const def = { body: h.body, side: h.side, round: h.round, prefix: h.prefix, raw: line };
@@ -1298,7 +1387,9 @@
       if (check == null && sc && sec.items.some(x => x.type === 'rowdef' || x.type === 'next' || x.type === 'repeat')) check = +sc[1];
       sec.items.push({ type: 'note', text: line });
       if (/\bremove\s+(?:all\s+)?(?:the\s+)?markers?\b/i.test(line)) sec.items.push({ type: 'clearMarkers' });
-      if (check != null) sec.items.push({ type: 'check', n: check, text: line });
+      // "…inc 9 sts evenly across last rnd = 96 sts": the count is after those increases.
+      const adj = line.match(/\b(inc(?:rease)?|dec(?:rease)?)\s+(\d+)\s*(?:sts|stitches)\b/i);
+      if (check != null) sec.items.push({ type: 'check', n: check, text: line, adds: adj ? (/^i/i.test(adj[1]) ? 1 : -1) * +adj[2] : 0 });
     }
 
     // Which sections are definitions (charts, stitch patterns, row templates)
@@ -1995,7 +2086,8 @@
   function sortPattern(text, opts = {}) {
     const sizes = detectSizes(text);
     const sizeIdx = sizes ? Math.min(Math.max(0, opts.size || 0), sizes.count - 1) : 0;
-    if (sizes) text = applySize(text, sizeIdx, sizes.count);
+    if (sizes && sizes.sections) text = pickSizeSection(text, sizeIdx);
+    else if (sizes) text = applySize(text, sizeIdx, sizes.count);
     text = applyNamedCounts(text);
     const editorCharts = (opts.charts || []).filter(c => c && c.name && c.rows && c.rows.length);
     if (editorCharts.length) text += '\n' + editorCharts.map(chartToText).join('\n');
@@ -2098,6 +2190,10 @@
         continue;
       }
       if (item.type === 'check') {
+        if (faces && item.adds && countSts(faces) + 2 * E + item.adds === item.n + 2 * E) {
+          // The note itself adds or takes away those stitches: they're there now.
+          faces = item.adds > 0 ? [...faces, ...Array(item.adds).fill('?')] : faces.slice(0, item.adds);
+        }
         const have = faces ? countSts(faces) + 2 * E : null;
         const n = item.n + 2 * E;
         if (have == null) { setCount(n); result.entries.push({ kind: 'check', n, edges: 2 * E, ok: null }); }

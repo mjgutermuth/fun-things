@@ -60,6 +60,51 @@
   }
 
   /**
+   * A box of text beside the main text on part of a page ("POM POM: Make one pom pom…" next to the
+   * last rounds): 3+ lines in a row with prose starting at the same x on the right, and a gap
+   * before it. Its lines come out after that stretch, as their own block, instead of woven in.
+   */
+  function splitBoxes(lines, width) {
+    const prose = items => (items.map(p => p.str).join(' ').match(/[A-Za-z]{2,}/g) || []).length >= 2;
+    for (let guard = 0; guard < 4; guard++) {
+      let best = null;
+      const starts = new Set();
+      lines.forEach(l => l.items && l.items.forEach(p => { if (p.x >= width * 0.35) starts.add(Math.round(p.x)); }));
+      for (const x of starts) {
+        // Does this line split at x? Something starts there, nothing crosses it, and the text to its left (if any) ends well before it.
+        // (The box's lines needn't line up with the main text's: a line with only main text can sit between two of them.)
+        const fits = l => !l.blank && !l.items.some(p => p.x < x - 3 && p.x + p.w > x - l.h);
+        const inBox = l => fits(l) && l.items.some(p => Math.abs(p.x - x) <= 3);
+        for (let i = 0; i < lines.length; i++) {
+          if (!inBox(lines[i])) continue;
+          let j = i, k = i;
+          while (k + 1 < lines.length && fits(lines[k + 1]) && k + 1 - j <= 2) { k++; if (inBox(lines[k])) j = k; }
+          const run = lines.slice(i, j + 1);
+          const boxLines = run.filter(inBox);
+          const right = boxLines.map(l => l.items.filter(p => p.x >= x - 3));
+          const withLeft = run.filter(l => l.items.some(p => p.x < x - 3)).length;
+          if (boxLines.length >= 3 && withLeft >= 2 && right.filter(prose).length >= boxLines.length * 0.6
+              && (!best || boxLines.length > best.n)) best = { x, i, j, n: boxLines.length };
+          i = j;
+        }
+      }
+      if (!best) return lines;
+      const { x, i, j } = best;
+      const left = [], box = [];
+      for (const l of lines.slice(i, j + 1)) {
+        const L = l.items.filter(p => p.x < x - 3), R = l.items.filter(p => p.x >= x - 3);
+        if (L.length) left.push({ ...l, items: L });
+        if (R.length) box.push({ ...l, items: R });
+      }
+      // The box goes after the paragraph it sits beside, not in the middle of it.
+      let end = j + 1;
+      while (end < lines.length && !lines[end].blank && lines[end - 1].y - lines[end].y <= Math.max(lines[end - 1].h, lines[end].h) * 1.9) end++;
+      lines = [...lines.slice(0, i), ...left, ...lines.slice(j + 1, end), { blank: true }, ...box, { blank: true }, ...lines.slice(end)];
+    }
+    return lines;
+  }
+
+  /**
    * Rebuild printed lines from pdf.js text items, in reading order.
    * Items carry their position in transform[4] (x) and transform[5] (y, from the bottom).
    * On a two-column page, each stretch between full-width lines is read left column first.
@@ -72,6 +117,11 @@
         return { str: it.str, x: it.transform[4], y: it.transform[5], w: it.width || 0, h };
       });
     const width = pageWidth || Math.max(0, ...pieces.map(p => p.x + p.w));
+    // Shadowed headings are drawn twice, a point apart: keep one.
+    for (let i = pieces.length - 1; i > 0; i--) {
+      const p = pieces[i];
+      if (pieces.slice(Math.max(0, i - 4), i).some(q => q.str === p.str && Math.abs(q.x - p.x) <= 2 && Math.abs(q.y - p.y) <= 2)) pieces.splice(i, 1);
+    }
     const g = findGutter(pieces, width);
     const lines = groupLines(pieces);
     // A big vertical gap (a new paragraph, a heading, the next block) becomes a blank line,
@@ -79,12 +129,13 @@
     const withBreaks = ls => {
       const out = [];
       ls.forEach((l, i) => {
-        if (i && ls[i - 1].y - l.y > Math.max(ls[i - 1].h, l.h) * 1.9) out.push('');
+        if (l.blank) { out.push(''); return; }
+        if (i && !ls[i - 1].blank && ls[i - 1].y - l.y > Math.max(ls[i - 1].h, l.h) * 1.9) out.push('');
         out.push(...lineTexts(l).map(tidy).filter(Boolean));
       });
       return out;
     };
-    if (g == null) return withBreaks(lines);
+    if (g == null) return withBreaks(splitBoxes(lines, width)).filter((l, i, a) => l || (i > 0 && a[i - 1]));
 
     const out = [];
     let left = [], right = [];
@@ -124,7 +175,10 @@
       return k && pages.length >= 3 && (seen.get(k) || 0) >= Math.max(3, pages.length / 2) && k.length <= 100
         && !/^(?:rows?|rnds?|rounds?)\s*#/.test(k);
     };
-    return pages.map(lines => lines.filter(l => !repeated(l)).join('\n')).join('\n').trim();
+    // A running header that is also the first thing on page 1 is usually the pattern's name: keep that one.
+    const first = pages[0] ? pages[0].filter(Boolean).slice(0, 2).find(l => repeated(l) && !/\d|©|copyright|rights|www\.|https?:|@|page/i.test(l)
+      && (l.match(/[A-Za-z]{2,}/g) || []).length >= 2) : null;
+    return pages.map((lines, i) => lines.filter(l => !repeated(l) || (i === 0 && l === first && (lines.indexOf(l) === lines.indexOf(first)))).join('\n')).join('\n').trim();
   }
 
   let libPromise = null;
