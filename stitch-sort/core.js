@@ -89,7 +89,7 @@
       [/^§blm(\d+)/, m => ({ mode: 'last', n: +m[1], marker: true, lastMarker: true })],
       [/^§last(\d+)/, m => ({ mode: 'last', n: +m[1] })],
       [/^§end/, () => ({ mode: 'end' })],
-      [/^(\d+)\s*more\s*times|^(\d+)\s*times\s*more/, m => ({ mode: 'more', n: +(m[1] || m[2]) })],
+      [/^(\d+)\s*more\s*times?|^(\d+)\s*times?\s*more/, m => ({ mode: 'more', n: +(m[1] || m[2]) })],
       [/^(once|twice|thrice)\s*more/, m => ({ mode: 'more', n: WORDNUM[m[1]] })],
       [/^(?:a\s+total\s+of\s+)?(\d+)\s*times(?:\s+(?:in\s+all|total|in\s+total))?/, m => ({ mode: 'times', n: +m[1] })],
       [/^[x*]\s*(\d+)/, m => ({ mode: 'times', n: +m[1] })],
@@ -800,11 +800,11 @@
    * a plain note keeps it. Stops at the first section heading, row, or cast-on.
    */
   function extractInfo(lines, craft) {
-    // "Cast-on and set-up :", "Headband :": a label we don't know starts the instructions.
+    // An unfamiliar section label starts the instructions.
     const LABEL = /^([A-Z][A-Za-z-]*(?:\s+[A-Za-z-]+){0,4})\s*:/;
     let end = 0, inAbbr = false, fieldLines = 1, curField = null;
     // A section heading ("GET READY", "GET SET") among the info doesn't end it if an info label follows soon.
-    // (A short overview paragraph can come first: "SHORT OVERVIEW / The hat is worked… / SIZE".)
+    // A brief overview can precede the size information.
     const infoSoon = i => {
       for (const x of lines.slice(i + 1, i + 9)) {
         if (INFO_START.test(x)) return true;
@@ -815,7 +815,7 @@
     while (end < lines.length) {
       const l = lines[end];
       const heading = isHeadingLine(l) && !INFO_START.test(l);
-      // The first line is the title, even in capitals ("HITOFUDECARDIGAN"); the byline and blurb can follow before "SIZES:".
+      // An uppercase title can precede the byline and introductory text.
       if (heading && (end === 0 || infoSoon(end))) { end++; continue; }
       // In an abbreviation list, "Step 1: …" explaining a stitch isn't a row, and "RS : right side" is an entry.
       if (!inAbbr && (parseHeader(l) || parseCastOn(l, craft))) break;
@@ -866,7 +866,7 @@
       }
     });
     info.fields = info.fields.filter(f => f.lines.length);
-    // One CamelCase word lost its space in the PDF ("HitofudeCardigan").
+    // Restore spaces between title words joined during PDF extraction.
     if (info.title && /^(?:[A-Z][a-z]{2,}){2,}$/.test(info.title)) info.title = info.title.replace(/([a-z])([A-Z])/g, '$1 $2');
     info.fields.forEach(f => {
       f.value = f.lines.join(' ').replace(/\s+/g, ' ').trim();
@@ -926,6 +926,7 @@
       return (e.def.match(/[A-Za-z]{4,}/g) || []).some(w => !SAME_WORDS.test(w) && !have.has(stem(w)));
     });
     f.items = keep.map(e => e.line.replace(/:$/, ''));
+    f.terms = keep.map(e => e.abbr);
     f.details = keep.map(e => e.details);
     f.value = f.items.join('; ');
     if (keep.length < entries.length) f.of = 'only ones not in the key';
@@ -1097,7 +1098,7 @@
         if (parseHeader(next) || (isHeadingLine(next) && !/^[A-Z]+\.?$/.test(next))) break;
         if ((INFO_START.test(next) && !/^Colou?rs?\s*:/.test(next)) || /^(?:Cast on|CO)\s+\d/.test(next)) break;   // ("Color: English Rose" carries on a yarn)
         if (/^by\s+[A-Z][\w'’.-]*(?:\s+[A-Z][\w'’.-]*){0,3}$/.test(next) && !/[,;]$/.test(l)) break;   // a title, then "by Hiroko Fukatsu"
-        if (/^[A-Z][A-Za-z-]*(?:\s+[A-Za-z-]+){0,4}\s*:$/.test(next)) break;          // "Headband :" on its own
+        if (/^[A-Z][A-Za-z-]*(?:\s+[A-Za-z-]+){0,4}\s*:$/.test(next)) break;          // Standalone section label
         if (parseHeader(l) && /^[A-Z][a-z]/.test(next) && !/,$/.test(l)) break;       // row, then "Bind-off all sts…"
         const wrapped = l.length >= 50 || /[,;\-–(]$/.test(l) || (/^[a-z]/.test(next) && !junkKind(next, craft));
         if (!wrapped) break;
@@ -1183,6 +1184,10 @@
     let prefix = null;
     const pm = line.match(/^(set[- ]?up|foundation|prep(?:aration)?)\s+(?=(?:rows?|rnds?|rounds?)\s*\d)/i);
     if (pm) { prefix = /^f/i.test(pm[1]) ? 'Foundation' : /^p/i.test(pm[1]) ? 'Prep' : 'Set-up'; line = line.slice(pm[0].length); }
+    // Bare row numbers also occur in size lists. Only infer a row
+    // when the colon is followed by a stitch instruction.
+    if (/^\d+\s*:\s*(?:k|p|knit|purl|sc|dc|hdc|tr|ch|sl|yo)(?=\d|\b)/i.test(line)) line = 'Row ' + line;
+    line = line.replace(/^r\.\s*(?=\d)/i, 'R');
     m = line.match(/^(rows?|rnds?|rounds?|r)\s*(\d[^:]*?)\s*:\s*(.*)$/i);
     if (!m) m = line.match(/^(rows?|rnds?|rounds?)\s*(\d+(?:\s*[-–—]\s*\d+)?\s*(?:\((?:rs|ws)\))?)\s*[.\-–—]\s+(.*)$/i);
     if (!m) return null;
@@ -1376,7 +1381,7 @@
       }
       if (h && h.kind === 'next') { sec.items.push({ type: 'next', ...h, raw: line }); continue; }
       if (h && h.kind === 'row') {
-        // A typo: "44th rnd, 46th rnd, 46th rnd, 47th rnd": the first 46 is really 45.
+        // A duplicate directly after a one-row gap may fill that gap. Report the assumption.
         const n0 = h.nums[0], prevItem = sec.items[sec.items.length - 1];
         if (h.nums.length === 1 && sec.table[n0] && n0 === sec.maxNum && !sec.table[n0 - 1] && sec.table[n0 - 2]
             && prevItem && prevItem.type === 'rowdef' && prevItem.nums.length === 1 && prevItem.nums[0] === n0) {
@@ -2139,6 +2144,266 @@
     return out.filter((l, i) => !used.has(i)).join('\n');
   }
 
+  // Resolve a named shaping round only with an explicit start, interval,
+  // repeat count and compatible total. Keep the original notes and figures.
+  function expandShaping(program) {
+    const note = i => program[i]?.type === 'note' ? program[i].text.trim() : '';
+    for (let i = 0; i < program.length; i++) {
+      const def = note(i).match(/^(inc|dec)(?:rease)?\s+(?:rnd|round)(?: using [^:]+)?:\s*(.+)$/i);
+      if (!def) continue;
+      const kind = def[1].toLowerCase();
+      const norm = j => note(j).replace(/\bround(s?)\b/gi, 'rnd$1').replace(/\b(in|de)crease\b/gi, '$1c').toLowerCase();
+      const plain = norm(i+1).match(/^(?:all )?non[- ]?(inc|dec) rnds?:\s*(.+)$/);
+      const start = norm(i+2).match(/^(?:begin|start) with (?:an? )?(inc|dec) rnd[.!]?$/);
+      const cadence = norm(i+3).match(/^(?:perform|work|repeat) (?:an? |the )?(inc|dec) rnd every (\d+) rnds?\b/);
+      if (![plain, start, cadence].every(m => m && m[1] === kind)) continue;
+      const join = norm(i-1).match(/^join\b[^.]*?\bthen (?:k|knit) (\d+) rnds?\.?$/);
+      const setup = join ? +join[1] : 0;
+      let reps, total, target;
+      for (let j = i+4; j < program.length && note(j).includes(':'); j++) {
+        const count = norm(j).match(/^(?:st(?:itch)? count(?: total)?|total sts):\s*(\d+)\s*(?:total )?(?:sts|stitches)\.?$/);
+        if (count) target = +count[1];
+        const pair = norm(j).match(/^([^:]+):\s*(\d+)\s+(?:(inc|dec) )?rnds?(?: total)?\.?$/);
+        if (!pair) continue;
+        if (pair[3] === kind) reps = +pair[2];
+        else if (!pair[3] && /\btotal\b/.test(pair[1])) total = +pair[2];
+      }
+      const gap = +cadence[2];
+      if (!gap || !reps || !total || total > 500 || setup >= total || Math.ceil((total-setup)/gap) !== reps) {
+        program.splice(i+4, 0, { type: 'warnNote', text: 'Check the shaping interval, repeat count and total rounds. I could not confirm the schedule.' });
+        continue;
+      }
+      const rows = [];
+      if (join) {
+        const before = norm(i-3).match(/^(?:co|cast on) before (?:the )?marker:\s*(\d+) (?:sts|stitches)\.?$/);
+        const after = norm(i-2).match(/^(?:co|cast on) after (?:the )?marker:\s*(\d+) (?:sts|stitches)\.?$/);
+        if (before && after) rows.push({ type: 'joinCast', before: +before[1], after: +after[1] });
+        rows.push({ type: 'assume', text: 'I included the initial knitting after the join in the stated total of ' + total + ' rounds.' });
+      }
+      // Keep notes in the export. The interactive view can fold just the
+      // instructions consumed by this schedule, leaving other advice visible.
+      const cast = rows.find(r => r.type === 'joinCast');
+      let from = i;
+      let setupText = '';
+      if (join && /^join (?:for knitting )?in (?:the )?rnd,? then /.test(norm(i-1))) {
+        from--;
+        setupText = 'Join in the round.';
+        if (cast) {
+          from -= 2;
+          setupText = 'Cast on ' + cast.before + ' sts, place the beginning-of-round marker, then cast on ' + cast.after + ' sts. ' + setupText;
+          if (/\bco\b.*\bpm\b.*\b(?:new start|beginning) of (?:the )?rnd\b.*\bco\b/.test(norm(from-1)) && !/\d/.test(note(from-1))) from--;
+        }
+      }
+      const originals = program.slice(from, i+4);
+      const summary = { setupText, total, target, original: originals.map(p => p.text) };
+      originals.forEach(p => { p.folded = true; });
+      originals[0].summary = summary;
+      rows.push({ type: 'scheduleStart', summary });
+      for (let n = 1; n <= total; n++) {
+        const shape = n > setup && (n-setup-1) % gap === 0;
+        rows.push({ type: 'row', round: true, num: n, scheduled: true, target: n === total ? target : null,
+          body: n <= setup ? 'K around.' : shape ? def[2] : plain[2] });
+      }
+      program.splice(i+4, 0, ...rows);
+      i += rows.length + 3;
+    }
+  }
+
+  // A top-down split starts between the front halves. Only replace prose
+  // when the four live markers and the designer's body count corroborate it.
+  function divideSleeves(entries, faces, count) {
+    if (!faces) return null;
+    let first = entries.length;
+    while (first && entries[first-1].kind === 'note' && !entries[first-1].folded) first--;
+    const notes = entries.slice(first);
+    const begin = notes.findIndex(e => /^remove\b.*(?:start|beginning).*marker/i.test(e.text));
+    if (begin < 0) return null;
+    const block = notes.slice(begin);
+    const lines = block.map(e => e.text);
+    const holds = lines.filter(l => /sleeve.*(?:waste yarn|holder)/i.test(l));
+    if (holds.length !== 2 || !/^(?:k|knit) to (?:the )?first marker/i.test(holds[0])
+        || !lines.some(l => /\b(?:k|knit) across (?:the )?back/i.test(l))
+        || !lines.some(l => /underarm.*(?:pm|place marker)/i.test(l))) return null;
+    const sides = holds.map(l => l.match(/\b(left|right|l|r) sleeve/i)?.[1][0].toLowerCase());
+    if (!sides[0] || !sides[1] || sides[0] === sides[1]) return null;
+    const values = lines.map(l => l.match(/^(left|right|l|r) underarm\b([^:]*):\s*(\d+)\s*(?:sts|stitches)\.?$/i)).filter(Boolean);
+    const amount = (side, re) => values.find(m => m[1][0].toLowerCase() === side && re.test(m[2]))?.[3];
+    const co = +amount(sides[0], /(?:co|cast on)(?: sts)?$/i);
+    const before = +amount(sides[1], /before (?:the )?marker/i);
+    const after = +amount(sides[1], /after (?:the )?marker/i);
+    if (values.length !== 3 || !co || !before || !after) return null;
+    const parts = [0];
+    for (const f of faces) {
+      if (f === MARK) parts.push(0);
+      else parts[parts.length-1]++;
+    }
+    if (parts.length !== 5 || parts.some(n => !n)) return null;
+    const [front, sleeveA, back, sleeveB, remaining] = parts;
+    const target = front + back + remaining + co + before + after;
+    if (target !== count || target > 10000) return { mismatch: target };
+    const side = s => s === 'l' ? 'left' : 'right';
+    const method = lines.some(l => /backwards?[- ]loop/i.test(l)) ? ' using the backwards loop method' : '';
+    const steps = [
+      'Remove the start-of-round marker. Knit ' + front + ' to the first marker.',
+      'Remove the marker. Put ' + sleeveA + ' ' + side(sides[0]) + ' sleeve stitches on hold.',
+      'Cast on ' + co + ' underarm stitches' + method + '.',
+      'Remove the next marker. Knit ' + back + ' across the back.',
+      'Remove the marker. Put ' + sleeveB + ' ' + side(sides[1]) + ' sleeve stitches on hold.',
+      'Cast on ' + before + ', place the new start-of-round marker, then cast on ' + after + '.',
+      'Remove the last sleeve marker and continue with the body.'
+    ];
+    block.forEach(e => { e.folded = true; });
+    block[0].summary = { start: countSts(faces), target, steps, original: lines };
+    return { target };
+  }
+
+  // A star can span several whole rounds, unlike a within-row repeat.
+  // Preserve relative marker instructions without guessing marker positions.
+  function groupStarBlocks(entries) {
+    const clean = s => s.replace(/^[.\s…]+|[.\s…]+$/g, '').replace(/^then\s+/i, '');
+    for (let i = 0; i < entries.length; i++) {
+      const first = entries[i];
+      if (first.kind !== 'note' || first.folded || !/^\s*\*[^*]+$/.test(first.text)) continue;
+      let j = i + 1;
+      const body = [];
+      let repeat;
+      while (j < entries.length && entries[j].kind === 'note' && !entries[j].folded) {
+        const line = clean(entries[j].text);
+        repeat = line.match(/^rep(?:eat)?\s+from\s+\*\s+(\d+)\s+(?:more\s+)?times?(?:\s+more)?$/i);
+        if (repeat) break;
+        const run = line.match(/^(k|knit|p|purl)\s+(\d+)\s+(rnds?|rounds?|rows?)$/i);
+        if (!run || +run[2] > 500 || body.length + +run[2] > 500) break;
+        const unit = /^row/i.test(run[3]) ? 'Row' : 'Round';
+        if (body.length && body[0].unit !== unit) break;
+        for (let k = 0; k < +run[2]; k++) body.push({ unit, text: /^k/i.test(run[1]) ? 'Knit.' : 'Purl.' });
+        j++;
+      }
+      if (!repeat || !body.length) continue;
+      const passes = 1 + Number(repeat[1]);
+      const total = passes * (body.length + 1);
+      if (total > 500) continue;
+      const unit = body[0].unit;
+      const block = [clean(first.text.slice(1)), ...body.map(x => x.text)];
+      const steps = Array.from({ length: total }, (_, n) => unit + ' ' + (n+1) + ' — ' + block[n % block.length]);
+      const original = entries.slice(i, j+1).map(e => e.text);
+      first.summary = { steps, original, setupText: passes === 1
+        ? 'Work this sequence once.' : 'Work this sequence ' + passes + ' times in all. All repeats are shown below.' };
+      for (; i <= j; i++) entries[i].folded = true;
+      i--;
+    }
+  }
+
+  // Only check a total against a complete list of individual pickup counts.
+  function pickupList(figures) {
+    if (figures?.kind !== 'figures' || figures.folded || figures.items.length < 3) return null;
+    const parts = figures.items.slice(0, -1);
+    const total = figures.items[parts.length];
+    if (!/^total\b.*\bpick(?:ed)? up\b/i.test(total.label) ||
+        !parts.every(t => /^pick up\b/i.test(t.label)) ||
+        !figures.items.every(t => t.ok == null && /^\d+\s*(?:sts?|stitches)$/i.test(t.value))) return null;
+    const have = parts.reduce((n, t) => n + parseInt(t.value, 10), 0);
+    const ok = have === parseInt(total.value, 10);
+    return { parts, badge: { kind: 'figures', items: [{ ...total, ok, have }] } };
+  }
+
+  // Group consecutive prose actions, preserving the export and source wording.
+  // Keep numerical checkpoints next to the relevant action, even if another
+  // sentence (e.g. leaving a yarn tail) follows it in the same paragraph.
+  function groupActions(entries) {
+    const single = /^(?:complete\b.*\bas (?:you did|for|the first)|(?:wet|steam|spray) block|weave in|work until|bind off|if [^,.]+, [^.]*\b(?:count|adjust|close|use|sew|weave|pick up)\b)/i;
+    const action = /^(?:thread|run (?:the |your )?yarn|pass|weave|sew|fold|pin|block|join|turn|slip|transfer|place|remove|return|pick up|leave|fasten|break|cut|change to|switch to|continue (?:knitting|working|crocheting|in)|bind off|cast off|pm|(?:k|p|knit|purl) (?:(?:in|around|across|until)\b|\d+ (?:round|rnd|row)s?\b)|using [^,]+, (?:sew|join|weave|pick|thread)|(?:at|with|from) [^,]+, pick up)\b/i;
+    const tip = /^(?:optional\b|tip\b|if (?:desired|you (?:like|wish)))|,\s*if you are (?:so )?inclined,/i;
+    const isAction = line => single.test(line) || action.test(line);
+    const usable = e => e && !e.folded && e.kind === 'note' && !e.directive && !e.reference;
+    for (let i = 0; i < entries.length; i++) {
+      if (!usable(entries[i]) || !isAction(entries[i].text)) continue;
+      const steps = [], original = [], annotations = {};
+      let j = i;
+      while (usable(entries[j])) {
+        const line = entries[j].text;
+        if (!isAction(line) && !tip.test(line)) break;
+        original.push(line);
+        j++;
+        if (tip.test(line)) {
+          (annotations[steps.length-1] ||= []).push({ tip: line });
+          continue;
+        }
+        const first = steps.length;
+        for (const sentence of line.split(/(?<=[.!?])\s+(?=[A-Z])/)) {
+          if (steps.length > first && !isAction(sentence) && !/^(?:once\b.*\bremove|after\b.*\b(?:snip|cut|weave|sew))\b/i.test(sentence)) {
+            steps[steps.length-1] += ' ' + sentence;
+          } else {
+            steps.push(sentence.replace(/^([kp])\s+(\d+)\s+rnds?\.?$/i, (_, st, n) =>
+              (/k/i.test(st) ? 'Knit ' : 'Purl ') + n + (+n === 1 ? ' round.' : ' rounds.'))
+              .replace(/^K (?=around|in |across|until)/i, 'Knit ').replace(/^pm\b/i, 'Place marker'));
+          }
+        }
+        // Keep advice next to the action without making it part of the checkbox.
+        const advice = steps[steps.length-1].match(/^(.*?\.)\s+((?:My favorite|Try to distribute)\b.*)$/i);
+        if (advice) {
+          steps[steps.length-1] = advice[1];
+          (annotations[steps.length-1] ||= []).push({ tip: advice[2] });
+        }
+        const figures = entries[j];
+        const pickups = pickupList(figures);
+        if (pickups && /^pick up\b/i.test(line) && /:$/.test(line)) {
+          original.push(figuresText(figures));
+          // Keep the instructions about technique and starting position visible.
+          const intro = steps.pop().replace(/\s+like this:$/i, ':');
+          pickups.parts.forEach((part, n) => {
+            steps.push((n ? '' : intro + ' ') + part.label + ' — ' + part.value);
+          });
+          annotations[steps.length-1] = [{ figures: pickups.badge }];
+          j++;
+          continue;
+        }
+        if (figures?.kind === 'figures' && !figures.folded && figures.items.every(t =>
+          t.ok == null && /\b(?:length|distance|height|pick up|st(?:itch)? count|stitches to pick up)\b/i.test(t.label))) {
+          original.push(figuresText(figures));
+          const pickup = steps.findIndex((s, k) => k >= first && /\bpick up\b/i.test(s));
+          const index = pickup >= 0 ? pickup : steps.length-1;
+          (annotations[index] ||= []).push({ figures });
+          j++;
+        }
+      }
+      if (steps.length < 2 && !single.test(original[0]) && !Object.keys(annotations).length) continue;
+      entries[i].summary = { steps, original, annotations };
+      for (; i < j; i++) entries[i].folded = true;
+      i--;
+    }
+  }
+
+  // Pair work-to-length instructions with the selected size's measurement.
+  function groupLengths(entries) {
+    entries.forEach((e, i) => {
+      const next = entries[i+1];
+      if (e.kind !== 'note' || e.folded || next?.kind !== 'figures' || next.items.length !== 1) return;
+      const { label, value } = next.items[0];
+      if (!/length|height|distance/i.test(label) || !/\b(?:cm|in|inches)\b/i.test(value)) return;
+      const plain = /^(?:k|knit) until\b/i.test(e.text);
+      const rib = e.text.match(/^work (?:in )?(\d+)\s*[x×]\s*(\d+) ribbing until\b/i);
+      if (!plain && !rib) return;
+      const steps = [plain ? e.text.replace(/^k\b/i, 'Knit') : 'Repeat K' + rib[1] + ', P' + rib[2] + ' ' + e.text.slice(e.text.toLowerCase().indexOf('until'))];
+      const original = [e.text, label + ': ' + value];
+      const prev = entries[i-1], last = entries[i+2];
+      if (rib && prev?.kind === 'note' && /^change to needle\b/i.test(prev.text)) {
+        const multiple = prev.text.match(/multiple of (\d+)/i);
+        steps.unshift(multiple && /if needed/i.test(prev.text)
+          ? prev.text.split('.')[0] + '. Adjust the first round if needed to reach a multiple of ' + multiple[1] + '.'
+          : prev.text);
+        original.unshift(prev.text);
+        prev.folded = true;
+      }
+      if (last?.kind === 'note' && /^bind off\b/i.test(last.text)) {
+        steps.push(last.text.replace(/\. My favorite .*$/i, '.'));
+        original.push(last.text);
+        last.folded = true;
+      }
+      e.summary = { steps, original, measurement: [label, value] };
+      e.folded = next.folded = true;
+    });
+  }
+
   function sortPattern(text, opts = {}) {
     const sizes = detectSizes(text);
     const sizeIdx = sizes ? Math.min(Math.max(0, opts.size || 0), sizes.count - 1) : 0;
@@ -2154,6 +2419,7 @@
     const { info, rest } = extractInfo(prepared.lines, craft);
     const lines = linkRepeatCounts(rest);
     const program = buildProgram(lines, craft);
+    if (craft === 'knit') expandShaping(program);
     const progRows = program.filter(p => p.type === 'row');
     const joinHint = /\bjoin\b[^.]*\bin\s+the\s+round\b/i.test(text);
     const anyRound = progRows.some(p => p.round === true) || joinHint;
@@ -2220,6 +2486,24 @@
     if (castOnFromUser) setCount(+opts.castOn, E ? `You cast on ${+opts.castOn}. That includes the ${E} edge stitches on each side, so the pattern itself works over ${+opts.castOn - 2 * E}.` : null);
 
     for (const item of program) {
+      if (item.type === 'scheduleStart') {
+        item.summary.start = countSts(faces);
+        continue;
+      }
+      if (item.type === 'joinCast') {
+        // The new beginning of round lies between the two cast-ons.
+        if (faces && item.before + item.after <= 10000) {
+          faces = [...Array(item.after).fill('?'), ...faces, ...Array(item.before).fill('?')];
+        } else faces = null;
+        continue;
+      }
+      if (item.scheduled && (!faces || (/\bmarker\b/i.test(item.body) && !faces.includes(MARK)))) {
+        assume('Missing starting stitches or marker positions. I kept the written rounds without guessing stitch counts.');
+        faces = null;
+        result.entries.push({ kind: 'row', counter: ++counter, num: item.num, isRound: true,
+          side: 'RS', tree: [], written: item.body, source: item.body, count: null, warnings: [], howto: [] });
+        continue;
+      }
       if (item.type === 'castOn') {
         if (!castOnFromUser) {
           // The edge stitches are extra, outside the pattern ("each side, if not in the pattern"), so they go on top of its cast-on.
@@ -2234,11 +2518,38 @@
         continue;
       }
       if (item.type === 'note' || item.type === 'heading') {
-        result.entries.push({ kind: item.type, text: item.text, directive: item.directive, reference: item.reference });
+        if (craft === 'knit' && item.type === 'note') {
+          const count = item.text.match(/^(?:st(?:itch)? count|total stitches):\s*(\d+)\s*(?:sts|stitches)\.?(?:\s+(body))?$/i);
+          if (count) {
+            const split = divideSleeves(result.entries, faces, +count[1]);
+            if (split?.target) {
+              setCount(split.target);
+              everMarkers = false;
+              result.entries.push({ kind: 'note', text: item.text.replace(/\s+body$/i, ''), folded: true });
+              if (count[2]) result.entries.push({ kind: 'heading', text: 'BODY' });
+              continue;
+            } else if (split?.mismatch) {
+              result.entries.push({ kind: 'warning', text: 'Check the sleeve split. I count ' + split.mismatch + ' body stitches, but the pattern says ' + count[1] + '.' });
+              faces = null;
+            }
+            if (count[2]) {
+              result.entries.push({ kind: 'note', text: item.text.replace(/\s+body$/i, '') });
+              result.entries.push({ kind: 'heading', text: 'BODY' });
+              continue;
+            }
+          } else if (/^body$/i.test(item.text)) {
+            result.entries.push({ kind: 'heading', text: 'BODY' });
+            continue;
+          }
+        }
+        result.entries.push({ kind: item.type, text: item.text, ...(item.folded ? { folded: true, summary: item.summary } : {}), directive: item.directive, reference: item.reference });
         continue;
       }
       if (item.type === 'warnNote') { result.entries.push({ kind: 'warning', text: item.text }); continue; }
       if (item.type === 'clearMarkers') {
+        // A single boundary removed mid-division doesn't clear every marker.
+        const prior = result.entries[result.entries.length - 1]?.text || '';
+        if (/\bremove (?:the )?marker\b.*\b(?:across (?:the )?back|sleeve)\b/i.test(prior)) continue;
         if (faces) faces = faces.filter(f => f !== MARK);
         // Show it in the last row: the markers you slip there come off instead.
         const lastRow = [...result.entries].reverse().find(e => e.kind === 'row');
@@ -2291,7 +2602,8 @@
       if (item.num === 1 && item.side && !item.repeat) firstRowSide = item.side;
       firstRowSeen = true;
 
-      const { body, expected } = stripExpected(item.body);
+      const { body, expected: stated } = stripExpected(item.body);
+      const expected = item.target ?? stated;
       let items = parseInstruction(body, craft, terms);
       const howto = items.howto;
       // "Using BASIC ROWS REPEAT METHOD, work Chart B…": the named row template wraps this row.
@@ -2445,6 +2757,16 @@
     }
 
     result.entries = tidyNotes(result.entries);
+    if (craft === 'knit') groupLengths(result.entries);
+    if (craft === 'knit') groupStarBlocks(result.entries);
+    // Short pickup prompts ending in a colon may be classified as headings.
+    result.entries.forEach((e, i, entries) => {
+      if (e.kind === 'heading' && /^pick up\b/i.test(e.text) && pickupList(entries[i+1])) {
+        e.kind = 'note';
+        e.text += ':';
+      }
+    });
+    groupActions(result.entries);
     collectUsed(result);
     return result;
   }
@@ -2454,7 +2776,7 @@
 
   function figureOf(e) {
     if (e.kind !== 'note' || e.directive || e.reference) return null;
-    const m = e.text.trim().replace(/\.$/, '').match(FIGURE);
+    const m = e.text.trim().replace(/\.$/, '').replace(/:\s*\.(?=\d)/, ': 0.').match(FIGURE);
     if (!m || m[2].length > 40 || m[1].split(/\s+/).length > 8) return null;
     if (/^(?:step|row|rnd|round|note|size)\b/i.test(m[1])) return null;
     return { label: m[1].trim(), value: m[2].trim() };
@@ -2483,6 +2805,7 @@
       let j = i;
       for (; j < entries.length; j++) {
         const x = entries[j];
+        if (!!x.folded !== !!e.folded) break;
         const fx = figureOf(x);
         if (fx) { items.push(fx); continue; }
         if (x.kind === 'check' && items.length) {
@@ -2493,7 +2816,7 @@
         }
         break;
       }
-      out.push({ kind: 'figures', items });
+      out.push({ kind: 'figures', items, ...(e.folded ? { folded: true, summary: e.summary } : {}) });
       i = j - 1;
     }
     return out;
@@ -2594,6 +2917,7 @@
 
   /** Turn a row into a list of display segments: {text, key, cls}. */
   function renderRow(entry, result, opts = {}) {
+    if (entry.written) return [{ text: entry.written }];
     const style = opts.style || 'abbr';
     const keepEdges = !!opts.keepEdges;
     // The right edge goes before a remark that ends the row ("Knit (garter border)").
@@ -2848,6 +3172,30 @@
   }
 
   /** The key: only the abbreviations this pattern uses, in a sensible order. */
+  // Group by the underlying operation so US/UK labels keep the same meaning.
+  const glossaryGroups = [
+    ['Basic stitches', 'k p sl sc hdc dc tr dtr slst ch'],
+    ['Increases', 'inc yo m1 m1l m1r m1p kfb pfb'],
+    ['Decreases', 'dec k2tog k3tog p2tog p3tog ssk sssk ssp skp sk2p s2kp psso p2sso sc2tog hdc2tog dc2tog dc3tog'],
+    ['Markers & orientation', 'pm sm rm m bor rs ws rnd turn noturn'],
+    ['Starting, joining & finishing', 'co bo pu bo3n join ring fo'],
+    ['Cables & texture', 'rt lt mb fpdc bpdc'],
+    ['Stitch placement', 'ktbl ptbl tbl wyib wyif kwise pwise spare mvrh kspare blo flo chsp fromhook turning sk'],
+    ['Pattern notation', 'st sts edge rep rem beg cont patt rnds tog alt foll prev']
+  ];
+  function groupGlossary(items) {
+    const bins = glossaryGroups.map(([label]) => ({ label, items: [] }));
+    bins.push({ label: 'Other terms', items: [] });
+    for (const item of items) {
+      const token = (item.id ? item.id.slice(item.id.indexOf(':') + 1) : item.abbr || '').toLowerCase();
+      const word = item.id?.startsWith('cable:') ? 'rt' : token;
+      const n = glossaryGroups.findIndex(([, words]) => words.split(' ').includes(word));
+      bins[n < 0 ? bins.length - 1 : n].items.push(item);
+    }
+    for (const bin of bins) bin.items.sort((a, b) => (a.abbr || '').localeCompare(b.abbr || '', 'en', { sensitivity: 'base', numeric: true }));
+    return bins.filter(bin => bin.items.length);
+  }
+
   function buildKey(result) {
     const out = [];
     const uk = result.terms === 'uk';
@@ -2937,7 +3285,7 @@
     return lines.join('\n').trim();
   }
 
-  const api = { sepAfter, chartToText, GRID_SYMBOLS, sortPattern, renderRow, buildKey, toText, rowLabel, checkText, parseInstruction, detectCraft, detectTerms };
+  const api = { sepAfter, chartToText, GRID_SYMBOLS, sortPattern, renderRow, buildKey, groupGlossary, toText, rowLabel, checkText, parseInstruction, detectCraft, detectTerms };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.StitchSort = api;
 })(typeof window !== 'undefined' ? window : globalThis);
