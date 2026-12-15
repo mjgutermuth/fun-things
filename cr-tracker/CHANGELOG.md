@@ -2,6 +2,24 @@
 
 Weekly scraper runs - which critrole.com schedule pages were checked and what got added, so you can open the same page and compare it against what the scraper actually did that week.
 
+## Run: 2026-12-15
+
+Checked:
+- https://critrole.com/programming-schedule-week-of-december-14th-2026/
+- https://critrole.com/programming-schedule-week-of-december-7th-2026/
+- https://critrole.com/programming-schedule-week-of-november-23rd-2026/
+- https://critrole.com/programming-schedule-week-of-november-30th-2026/
+
+Added (6):
+- [2026-12-14] Fireside Chat with Matthew Mercer and Nerissa Ravencroft | December 2026
+- [2026-12-16] Season 4, Episode 4
+- [2026-12-17] C4E47 Cooldown
+- [2026-12-17] Campaign 4 Episode 47
+- [2026-12-18] Episode 6
+- [2026-12-18] Cooldown: (Shattered Legends) Episode 6
+
+Skipped as already tracked: 23
+
 ## Run: 2026-12-08
 
 Checked:
