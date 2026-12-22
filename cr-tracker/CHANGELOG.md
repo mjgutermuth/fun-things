@@ -2,6 +2,19 @@
 
 Weekly scraper runs - which critrole.com schedule pages were checked and what got added, so you can open the same page and compare it against what the scraper actually did that week.
 
+## Run: 2026-12-22
+
+Checked:
+- https://critrole.com/programming-schedule-week-of-december-14th-2026/
+- https://critrole.com/programming-schedule-week-of-december-21st-2026/
+- https://critrole.com/programming-schedule-week-of-december-7th-2026/
+- https://critrole.com/programming-schedule-week-of-november-30th-2026/
+
+Added (1):
+- [2026-12-21] Fireside Chat
+
+Skipped as already tracked: 28
+
 ## Run: 2026-12-15
 
 Checked:
