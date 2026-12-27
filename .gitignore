@@ -40,6 +40,10 @@ package-lock.json
 
 # Cloudflare Worker build artifacts
 genshin/worker/.wrangler/
+reel-recipes/worker/.wrangler/
+
+# Worker secrets for local runs (never commit!)
+.dev.vars
 
 # Stitch Sort — real (copyrighted) patterns used for local testing only
 stitch-sort/tests/private/
