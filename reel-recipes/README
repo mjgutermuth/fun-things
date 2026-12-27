@@ -1,0 +1,50 @@
+REEL RECIPES
+============
+
+Paste an Instagram post or reel link, get the recipe from its caption in a
+standard format. Captions only: recipes in comments or spoken in the video
+aren't picked up.
+
+The page opens to a lock screen that takes the Worker's PASSCODE. It isn't linked
+from the homepage; go straight to melimuth.fun/reel-recipes/.
+
+  index.html, app.js    the page (saved recipes live in localStorage)
+  recipe.js             helpers shared by the page and the tests
+  worker/src/index.js   Cloudflare Worker: Apify fetches the caption, an AI
+                        model formats it
+
+
+DEPLOYING THE WORKER (no installs)
+----------------------------------
+
+  1. dash.cloudflare.com > Workers & Pages > create a Worker named reel-recipes
+  2. Edit its code, replace everything with worker/src/index.js, deploy
+  3. In the Worker's settings, add these as variables of type Secret:
+
+       APIFY_TOKEN   console.apify.com/settings/integrations
+       PASSCODE      make up a long one; it stops strangers spending
+                     your credit
+
+  4. In the Worker's bindings, add a Workers AI binding named AI
+
+  5. If its address isn't https://reel-recipes.meli327.workers.dev, change
+     WORKER_URL at the top of app.js
+
+With Node installed, this works too: cd worker, npx wrangler deploy, then
+npx wrangler secret put NAME for each secret.
+
+Never commit the secrets.
+
+
+WHICH AI
+--------
+
+By default the Worker uses Cloudflare's own AI, which is free up to a daily
+limit. To use Claude instead (paid), add an ANTHROPIC_API_KEY secret; remove it
+to go back. A plain variable CLAUDE_MODEL picks a different Claude model.
+
+
+TESTS
+-----
+
+  sh tests/run.sh       uses fake Apify and AI replies, so it's free

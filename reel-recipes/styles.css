@@ -1,0 +1,162 @@
+/* A recipe card on a gingham tablecloth.
+   Labnote for titles, labels and buttons; Carbona for anything you read or type. */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+    --red: #c8322b;
+    --check: #c8322b59;
+    --ink: #23304a;
+    --soft: #5b6880;
+    --rule: #bcd3e6;
+    --paper: #fffefa;
+    --title-font: 'Labnote', cursive;
+}
+
+body {
+    font-family: 'carbona-variable', system-ui, sans-serif;
+    color: var(--ink);
+    min-height: 100vh;
+    background:
+        linear-gradient(90deg, var(--check) 50%, transparent 50%) 0 0 / 56px 56px,
+        linear-gradient(var(--check) 50%, transparent 50%) 0 0 / 56px 56px,
+        white;
+}
+
+button { cursor: pointer; font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.hidden { display: none !important; }
+.muted { color: var(--soft); }
+
+/* ── label at the top ── */
+.page-header {
+    width: fit-content; max-width: calc(100% - 2rem);
+    margin: 2rem auto 1.6rem; padding: 1.3rem 2.2rem; text-align: center;
+    background: white; border: 3px solid var(--red); border-radius: 10px;
+    outline: 1px solid var(--red); outline-offset: -8px;
+}
+.back-link { color: var(--soft); font-size: 0.85rem; text-decoration: none; }
+.back-link:hover { color: var(--red); }
+h1 { font: 400 2.7rem/1.1 var(--title-font); color: var(--red); margin: 0.2rem 0; }
+.tagline { color: var(--soft); font-size: 0.95rem; text-wrap: balance; }
+
+/* ── cards ── */
+main {
+    max-width: 820px; margin: 0 auto; padding: 0 1rem 3rem;
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.6rem;
+}
+.card {
+    background: var(--paper); border-radius: 8px; padding: 1.4rem 1.8rem;
+    box-shadow: 0 1px 2px #23304a40, 0 8px 20px #23304a26;
+}
+.card-title { display: block; font: 400 1.25rem var(--title-font); color: var(--red); margin-bottom: 0.5rem; }
+
+/* ── form ── */
+.row { display: flex; gap: 0.8rem; }
+input[type=text], input[type=password] {
+    /* 16px stops iPhones zooming in on focus */
+    font: inherit; font-size: 16px; color: inherit; background: none;
+    border: none; border-bottom: 2px solid var(--rule); border-radius: 0; padding: 0.6rem 0;
+}
+input[type=text]:focus, input[type=password]:focus { outline: none; border-color: var(--red); }
+#link { flex: 1; min-width: 0; }
+.primary {
+    font: 400 1.05rem var(--title-font); color: white; background: var(--red);
+    border: none; border-radius: 6px; padding: 0.6rem 1.2rem;
+}
+.primary:hover { background: #a92620; }
+.primary:disabled { opacity: 0.55; cursor: wait; }
+#lock { width: calc(100% - 2rem); max-width: 420px; margin: 0 auto; }
+#passcode { flex: 1; min-width: 0; }
+.status { font-size: 0.95rem; line-height: 1.5; color: var(--soft); }
+.status:not(:empty) { margin-top: 0.8rem; }
+.status.bad { color: #a92620; font-weight: 700; }
+
+/* ── recipe ── */
+.actions { display: flex; justify-content: flex-end; gap: 0.4rem; }
+.ghost {
+    background: none; border: none; color: var(--soft); font-size: 0.9rem; padding: 0.3rem 0.4rem;
+    text-decoration: underline; text-underline-offset: 3px;
+}
+.ghost:hover { color: var(--red); }
+
+#recipe { line-height: 1.55; overflow-wrap: anywhere; }
+#recipe h2 {
+    font: 400 2.2rem/1.15 var(--title-font); text-wrap: balance;
+    padding-bottom: 0.7rem; border-bottom: 2px solid var(--red);
+}
+#recipe h3 { font: 400 1.4rem var(--title-font); color: var(--red); margin-bottom: 0.2rem; }
+#recipe h4 { font-size: 0.95rem; margin-top: 1rem; padding-bottom: 0.25rem; border-bottom: 1px solid var(--rule); }
+#recipe section { margin-top: 1.3rem; }
+.byline { color: var(--soft); font-size: 0.9rem; padding: 0.5rem 0; border-bottom: 1px solid var(--rule); }
+.byline a { color: var(--red); }
+.print-url { display: none; }
+
+.facts { display: flex; flex-wrap: wrap; gap: 0 2rem; padding: 0.5rem 0; border-bottom: 1px solid var(--rule); }
+.facts div { display: flex; align-items: baseline; gap: 0.45rem; }
+.facts dt { font-family: var(--title-font); color: var(--red); }
+.facts .missing dd { color: var(--soft); }
+
+.checks { border: 2px dashed var(--red); border-radius: 6px; padding: 0.8rem 1rem; }
+.checks ul, .notes ul { padding-left: 1.2rem; }
+
+.columns { display: grid; grid-template-columns: 2fr 3fr; gap: 0 2.2rem; }
+.ingredients ul { list-style: none; }
+.ingredient { display: flex; gap: 0.6rem; padding: 0.3rem 0; border-bottom: 1px solid var(--rule); cursor: pointer; }
+.ingredient input { flex: none; width: 1.1rem; height: 1.1rem; margin-top: 0.2rem; accent-color: var(--red); }
+.ingredient input:checked + span { text-decoration: line-through; opacity: 0.5; }
+.method ol { padding-left: 1.7rem; }
+.method li { padding: 0.5rem 0; border-bottom: 1px solid var(--rule); }
+.method li::marker { font-family: var(--title-font); font-size: 1.2rem; color: var(--red); }
+
+.original { margin-top: 1.2rem; font-size: 0.9rem; color: var(--soft); }
+.original summary { cursor: pointer; }
+.original p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 0.6rem; line-height: 1.5; }
+
+/* ── saved ── */
+#savedList { list-style: none; border-top: 2px solid var(--red); }
+.saved-open {
+    width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem;
+    text-align: left; background: none; border: none; border-bottom: 1px solid var(--rule); padding: 0.7rem 0;
+}
+.saved-open:hover { color: var(--red); }
+.saved-open[aria-current] { font-weight: 700; }
+
+@media screen and (max-width: 640px) {
+    .page-header { padding: 1.2rem 1.4rem; }
+    .card { padding: 1.2rem; }
+    .row { flex-direction: column; }
+    .columns { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ── print: just the recipe, on plain paper ── */
+@page { margin: 0.6in; }
+@media print {
+    :root { --ink: black; --soft: #444; --rule: #bbb; }
+    /* Sizes below are mostly in rem, so this scales the whole page down to fit more on a sheet. */
+    html { font-size: 10pt; }
+    body { background: none; min-height: 0; }
+    .page-header, #lock, #form, #savedCard, .actions, .original, .facts .missing, .inferred { display: none !important; }
+    /* No grids: browsers push them whole onto the next page. Ingredients run in short columns, then the method. */
+    main, .columns { display: block; }
+    main { max-width: none; padding: 0; }
+    .ingredients { columns: 3 2in; column-gap: 0.3in; }
+    .ingredients h3 { column-span: all; }
+    #recipe .ingredients h3 + ul h4 { margin-top: 0; }
+    .card { background: none; box-shadow: none; border-radius: 0; padding: 0; }
+    #recipe { line-height: 1.35; }
+    #recipe h2 { font-size: 2rem; padding-bottom: 0.5rem; }
+    #recipe section { margin-top: 1rem; }
+    .checks { padding: 0.5rem 0.8rem; }
+    .print-url { display: inline; }
+    .byline a { color: inherit; text-decoration: none; }
+    .checks { border-width: 1px; }
+
+    /* Tick boxes print empty, ready for a pencil, whatever is ticked on screen. */
+    .ingredient { padding: 0.18rem 0; }
+    .ingredient input { appearance: none; border: 1px solid #555; border-radius: 2px; width: 0.9rem; height: 0.9rem; }
+    .ingredient input:checked + span { text-decoration: none; opacity: 1; }
+    .method li { padding: 0.3rem 0; }
+
+    h2, h3 { break-after: avoid; }
+    .ingredients li, .method li, .checks { break-inside: avoid; }
+}

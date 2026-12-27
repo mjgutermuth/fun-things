@@ -1,0 +1,11 @@
+name = "reel-recipes"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+
+# Secrets are NOT stored here. Set them in the Cloudflare dashboard, or with:
+#   npx wrangler secret put APIFY_TOKEN
+#   npx wrangler secret put PASSCODE
+#   npx wrangler secret put ANTHROPIC_API_KEY   (optional: switches to Claude)
+
+[ai]
+binding = "AI"

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-0L3FCQPH2L"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+
+  gtag('config', 'G-0L3FCQPH2L');
+</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <title>Reel Recipes — box of toys</title>
+    <link rel="stylesheet" href="../fonts/labnote.css">
+    <link rel="stylesheet" href="https://use.typekit.net/uoz2huq.css">
+    <!-- Bump ?v= when the CSS/JS changes so browsers (and VS Code's preview) don't keep stale copies. -->
+    <link rel="stylesheet" href="styles.css?v=2026-12-27g">
+</head>
+<body>
+    <header class="page-header">
+        <a href="../" class="back-link">← box of toys</a>
+        <h1>reel recipes</h1>
+        <p class="tagline">paste an instagram link, get a readable recipe</p>
+    </header>
+
+    <form class="card hidden" id="lock">
+        <label for="passcode" class="card-title">passcode</label>
+        <div class="row">
+            <input type="password" id="passcode" autocomplete="current-password" required>
+            <button type="submit" class="primary" id="unlock">unlock</button>
+        </div>
+        <p class="status" id="lockStatus" role="status"></p>
+    </form>
+
+    <main id="app" class="hidden">
+        <form class="card" id="form">
+            <label for="link" class="card-title">instagram link</label>
+            <div class="row">
+                <input type="text" inputmode="url" id="link" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://www.instagram.com/reel/…">
+                <button type="submit" class="primary" id="go">get recipe</button>
+            </div>
+            <p class="status" id="status" role="status"></p>
+            <details class="original hidden" id="failedCaption">
+                <summary>what the caption says</summary>
+                <p id="failedCaptionText"></p>
+            </details>
+        </form>
+
+        <article class="card hidden" id="recipeCard">
+            <div class="actions">
+                <button type="button" class="ghost" id="copy">copy</button>
+                <button type="button" class="ghost" id="print">print</button>
+                <button type="button" class="ghost" id="remove">delete</button>
+            </div>
+            <div id="recipe"></div>
+        </article>
+
+        <section class="card hidden" id="savedCard">
+            <h2 class="card-title">saved recipes</h2>
+            <ul id="savedList"></ul>
+        </section>
+    </main>
+
+    <script src="recipe.js?v=2026-12-27g"></script>
+    <script src="app.js?v=2026-12-27g"></script>
+</body>
+</html>
