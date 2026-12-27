@@ -5,6 +5,9 @@ Paste an Instagram post or reel link, get the recipe from its caption in a
 standard format. Captions only: recipes in comments or spoken in the video
 aren't picked up.
 
+The page opens to a lock screen that takes the Worker's PASSCODE. It isn't linked
+from the homepage; go straight to melimuth.fun/reel-recipes/.
+
   index.html, app.js    the page (saved recipes live in localStorage)
   recipe.js             helpers shared by the page and the tests
   worker/src/index.js   Cloudflare Worker: Apify fetches the caption, an AI
