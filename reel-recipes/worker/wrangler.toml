@@ -9,3 +9,10 @@ compatibility_date = "2026-10-01"
 
 [ai]
 binding = "AI"
+
+# Shared recipes and pantry. If you deploy with wrangler, uncomment this and fill in the
+# id from the dashboard first, or the deploy will remove the binding you made there.
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "reel-recipes"
+# database_id = ""

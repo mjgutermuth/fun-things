@@ -129,6 +129,80 @@ aiCalls = [];
 r = await call(good, { ...ai(recipe), ANTHROPIC_API_KEY: 'c' });
 eq('Claude key wins', [r.status, aiCalls.length, calls.length], [200, 0, 2]);
 
+for (const [item, want] of [
+  ['garlic cloves', 'garlic cloves'], ['soy sauce (low sodium), divided', 'soy sauce'], ['butter or olive oil', 'butter'],
+  ['salt to taste', 'salt'], ['orange', 'orange'], ['half and half', 'half and half'], ['(optional)', '(optional)'],
+]) eq(`search term ${item}`, searchTerm(item), want);
+eq('store search', storeSearchUrl('target', 'salt & pepper'), 'https://www.target.com/s?searchTerm=salt%20%26%20pepper');
+
+// Shared storage, with a stand-in for D1 that knows the Worker's few queries
+function fakeDb() {
+  const rows = new Map();
+  const find = test => [...rows.values()].filter(test);
+  const prepare = (sql, args = []) => ({
+    bind: (...a) => prepare(sql, a),
+    async run() {
+      const [kind, id, data] = args;
+      if (sql.startsWith('INSERT')) rows.set(`${kind}/${id}`, { kind, id, data });
+      else if (sql.startsWith('DELETE')) rows.delete(`${kind}/${id}`);
+      else if (!sql.startsWith('CREATE')) throw new Error(sql);
+    },
+    async all() {
+      if (sql.includes('UNION')) return { results: [...new Set([...find(r => r.kind === 'pantry').map(r => r.id), ...find(r => r.kind === 'name').map(r => r.data)])].map(key => ({ key })) };
+      const ids = args[1] && JSON.parse(args[1]);
+      return { results: find(r => r.kind === args[0] && (!ids || ids.includes(r.id))) };
+    },
+  });
+  return { rows, prepare: sql => prepare(sql), batch: async list => { for (const s of list) await s.run(); } };
+}
+const act = (action, body, e) => call({ passcode: 'p', action, ...body }, e);
+let home = { ...ai({}), DB: fakeDb() };
+r = await call({ passcode: 'x', action: 'load' }, home);
+eq('shared: wrong passcode', [r.status, r.pantry], [401, undefined]);
+r = await act('load', {}, ai({}));
+eq('shared: no database', [r.status, r.code], [500, 'storage']);
+eq('shared: unknown action', [(await act('constructor', {}, home)).status, (await act('nope', {}, home)).status], [400, 400]);
+
+const entry = (code, savedAt = 1) => ({ recipe, source: { code }, photo: null, savedAt });
+for (let i = 0; i < 10; i++) await act('saveRecipe', { entry: entry(`recipe${i}`, i) }, home);
+eq('shared: bad recipe', (await act('saveRecipe', { entry: {} }, home)).status, 400);
+r = await act('load', { have: ['recipe0'] }, home);
+eq('shared: a helping of recipes', [r.codes.length, r.recipes.length, JSON.parse(r.recipes[0]).source.code], [10, 8, 'recipe1']);
+await act('removeRecipe', { code: 'recipe9' }, home);
+eq('shared: recipe removed', (await act('load', {}, home)).codes.length, 9);
+
+aiCalls = [];
+home = { ...ai({ items: [{ name: 'Scallions', key: 'Green Onion', status: 'have' }, { name: 'soy sauce', key: 'soy sauce', status: 'plenty' }, {}] }), DB: home.DB };
+r = await act('addPantry', { text: 'scallions, soy sauce' }, home);
+eq('pantry: added', r.pantry.map(p => [p.key, p.name, p.status]), [['green onion', 'scallions', 'have'], ['soy sauce', 'soy sauce', 'have']]);
+eq('pantry: empty note spends nothing', [(await act('addPantry', { text: ' ' }, home)).status, aiCalls.length], [400, 1]);
+const age = item => { const row = home.DB.rows.get('pantry/green onion'); row.data = JSON.stringify({ ...JSON.parse(row.data), addedAt: 5, ...item }); };
+const onion = x => x.pantry.find(p => p.key === 'green onion');
+age({});
+r = onion(await act('setPantry', { key: 'green onion', status: 'low' }, home));
+eq('pantry: running low keeps its date', [r.status, r.name, r.addedAt], ['low', 'scallions', 5]);
+r = onion(await act('setPantry', { key: 'green onion', status: 'have' }, home));
+eq('pantry: restocking resets it', r.addedAt > 5, true);
+eq('pantry: bad status', (await act('setPantry', { key: 'x', status: 'maybe' }, home)).status, 400);
+eq('pantry: removed', (await act('removePantry', { key: 'soy sauce' }, home)).pantry.length, 1);
+
+aiCalls = [];
+home = { ...ai({ names: [{ text: 'sliced scallions', key: 'green onion' }, { text: 'made up', key: 'x' }] }), DB: home.DB };
+r = await act('names', { texts: ['Sliced  Scallions', 'dragonfruit'] }, home);
+eq('names: matched, or own wording', r.names, [{ text: 'sliced scallions', key: 'green onion' }, { text: 'dragonfruit', key: 'dragonfruit' }]);
+eq('names: known keys offered', aiCalls[0].input.messages[1].content.includes('["green onion"]'), true);
+await act('names', { texts: ['sliced scallions'] }, home);
+eq('names: asked once', aiCalls.length, 1);
+
+const names = { 'sliced scallions': 'green onion', 'hot water': 'water', salt: 'salt' };
+for (const [item, want] of [['Sliced  Scallions', 'low'], ['salt', 'out'], ['hot water', null], ['mystery', null]]) {
+  eq(`stock ${item}`, stockStatus(item, names, [{ key: 'green onion', status: 'low' }]), want);
+}
+const local = (code, synced, savedAt) => ({ ...entry(code, savedAt), ticked: ['0.0'], synced });
+r = mergeRecipes([local('new', false, 9), local('kept', true, 5), local('gone', true, 4), local('late', true, 8)],
+  ['new', 'kept', 'gone'], { codes: ['kept', 'theirs'], recipes: [JSON.stringify(entry('theirs', 7))] });
+eq('merge', r.map(e => [e.source.code, e.synced, e.ticked.length]), [['new', false, 1], ['late', true, 1], ['theirs', true, 0], ['kept', true, 1]]);
+
 eq('plain text', recipeToText({ recipe, source: { username: 'cook', url: 'https://x' } }),
   'Soup\nFrom @cook https://x\nserves: 2\n\nINGREDIENTS\n\nBroth\n- 3 garlic cloves, minced\n- salt\n\nMETHOD\n1. Simmer: Simmer it all.\n\nCHECK BEFORE COOKING\n- No amount for the salt.');
 

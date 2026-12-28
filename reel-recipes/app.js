@@ -1,17 +1,34 @@
 const WORKER_URL = 'https://reel-recipes.meli327.workers.dev';
 const SAVED_KEY = 'reel_recipes_saved';
 const PASS_KEY = 'reel_recipes_passcode';
+const STORE_KEY = 'reel_recipes_store';
+const PANTRY_KEY = 'reel_recipes_pantry';
 
 const $ = id => document.getElementById(id);
 let saved = load();
+// ready: shared storage has answered. names: ingredient wording → product key.
+const shared = { ready: false, pantry: [], names: {}, ...loadPantry() };
 let current = null;
 const pageTitle = document.title;
 
 function load() {
   try { return JSON.parse(localStorage.getItem(SAVED_KEY)) || []; } catch { return []; }
 }
+// When storage is full, drop the oldest recipes that are safely shared; they come back from there on the next visit.
 function store() {
-  try { localStorage.setItem(SAVED_KEY, JSON.stringify(saved)); return true; } catch { return false; }
+  for (let n = saved.length; ; n = Math.floor(n / 2)) {
+    try {
+      localStorage.setItem(SAVED_KEY, JSON.stringify(saved.filter((e, i) => !e.synced || i < n)));
+      return true;
+    } catch { if (!n) return false; }
+  }
+}
+// A copy of the pantry, so it still shows with no signal in the shop.
+function loadPantry() {
+  try { return JSON.parse(localStorage.getItem(PANTRY_KEY)) || {}; } catch { return {}; }
+}
+function storePantry() {
+  try { localStorage.setItem(PANTRY_KEY, JSON.stringify({ pantry: shared.pantry, names: shared.names })); } catch { /* only a copy */ }
 }
 
 // Everything from a caption goes in as text, never as HTML.
@@ -63,6 +80,7 @@ async function unlock(event) {
       localStorage.setItem(PASS_KEY, passcode);
       setLocked(false);
       $('link').focus();
+      sync();
     } else {
       setLocked(true, (await res.json()).error);
     }
@@ -70,6 +88,164 @@ async function unlock(event) {
     $('lockStatus').textContent = 'Couldn’t check the passcode. Check your connection and try again.';
   } finally {
     $('unlock').disabled = false;
+  }
+}
+
+// ── shared storage ──
+
+async function ask(body) {
+  let res, data;
+  try {
+    res = await post({ ...body, passcode: localStorage.getItem(PASS_KEY) });
+    data = await res.json();
+  } catch { throw new Error('Couldn’t reach shared storage. Check your connection.'); }
+  if (data.code === 'passcode') {
+    localStorage.removeItem(PASS_KEY);
+    setLocked(true, 'The passcode has changed. Enter the new one.');
+  }
+  if (!res.ok) throw Object.assign(new Error(data.error), { status: res.status, code: data.code });
+  return data;
+}
+
+// One request at a time, in order. Every pantry reply is the whole pantry, so only the last one queued is shown.
+let queue = Promise.resolve();
+let waiting = 0;
+function share(body) {
+  waiting++;
+  const reply = queue.then(() => ask(body)).finally(() => { waiting--; });
+  queue = reply.catch(() => {});
+  return reply.then(data => {
+    if (data.pantry && !waiting) { shared.pantry = data.pantry; storePantry(); showPantry(); }
+    return data;
+  });
+}
+
+let syncing = null;
+function sync() {
+  return syncing ??= runSync().finally(() => { syncing = null; });
+}
+async function runSync() {
+  try {
+    let data;
+    do {
+      const have = saved.map(e => e.source.code);
+      data = await share({ action: 'load', have });
+      if (!data.pantry) throw new Error('Shared storage gave an unexpected reply.');
+      saved = mergeRecipes(saved, have, data);
+    } while (data.recipes.length);
+    for (const entry of saved.filter(e => !e.synced)) {
+      const { recipe, source, photo, savedAt } = entry;
+      await share({ action: 'saveRecipe', entry: { recipe, source, photo, savedAt } });
+      entry.synced = true;
+    }
+    shared.ready = true;
+    setPantryStatus('');
+  } catch (e) {
+    // A Worker from before the pantry existed answers 400.
+    const notSetUp = e.code === 'storage' || e.status === 400;
+    if (notSetUp) shared.ready = false;
+    setPantryStatus(notSetUp ? 'Sharing isn’t set up yet. The steps are in the README.' : e.message, 'bad');
+  }
+  store();
+  renderSaved();
+  showPantry();
+  if (current) learnNames(current);
+}
+
+// ── pantry ──
+
+const STATUS_LABELS = { have: 'have', low: 'low', out: 'need' };
+
+function setPantryStatus(message, kind = '') {
+  $('pantryStatus').textContent = message;
+  $('pantryStatus').className = `status ${kind}`;
+}
+
+function statusPicker(name, onchange) {
+  const select = el('select', 'stock', ...Object.entries(STATUS_LABELS).map(([value, label]) => new Option(label, value)));
+  select.setAttribute('aria-label', `Do we have ${name}?`);
+  select.onchange = () => onchange(select.value);
+  return select;
+}
+
+async function changePantry(body) {
+  try { await share(body); setPantryStatus(''); }
+  catch (e) { await sync(); setPantryStatus(`That change wasn’t saved. ${e.message}`, 'bad'); }
+}
+
+function setStock(key, status) {
+  const item = shared.pantry.find(p => p.key === key);
+  if (item) item.status = status;
+  else shared.pantry.push({ key, name: key, status, addedAt: Date.now() });
+  showPantry();
+  changePantry({ action: 'setPantry', key, status });
+}
+
+function pantryRow(item) {
+  const select = statusPicker(item.name, status => setStock(item.key, status));
+  select.value = select.dataset.status = item.status;
+  const remove = el('button', 'ghost', '×');
+  remove.type = 'button';
+  remove.setAttribute('aria-label', `Remove ${item.name} from the pantry`);
+  remove.onclick = () => {
+    shared.pantry = shared.pantry.filter(p => p.key !== item.key);
+    showPantry();
+    changePantry({ action: 'removePantry', key: item.key });
+  };
+  return el('li', '', el('span', 'pantry-name', item.name), item.status === 'have' ? null : findLink(item.name), select, remove);
+}
+
+function showPantry() {
+  $('pantryForm').classList.toggle('hidden', !shared.ready);
+  const order = Object.keys(STATUS_LABELS).reverse(); // what to buy comes first
+  const items = [...shared.pantry].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name));
+  $('pantryList').replaceChildren(...items.map(pantryRow));
+  refreshStock();
+}
+
+async function addToPantry(event) {
+  event.preventDefault();
+  const text = $('pantryText').value.trim();
+  if (!text) return;
+  $('pantryAdd').disabled = true;
+  setPantryStatus('Sorting that out…');
+  try {
+    const { added } = await share({ action: 'addPantry', text });
+    $('pantryText').value = '';
+    setPantryStatus(`Added ${added.join(', ')}.`, 'good');
+  } catch (e) {
+    setPantryStatus(e.message, 'bad');
+  } finally {
+    $('pantryAdd').disabled = false;
+  }
+}
+
+// Ask what product each of a recipe's ingredients is. Each wording is only ever asked about once.
+const learning = new Set();
+async function learnNames(entry) {
+  const items = entry.recipe.ingredientGroups.flatMap(g => g.items.map(i => i.item));
+  const texts = items.filter(i => !shared.names[wording(i)]);
+  if (!shared.ready || !texts.length || learning.has(entry)) return;
+  learning.add(entry);
+  const say = message => { if (current === entry) $('stockStatus').textContent = message; };
+  say('Checking the pantry…');
+  try {
+    const { names } = await ask({ action: 'names', texts });
+    for (const { text, key } of names) shared.names[text] = key;
+    storePantry();
+    say('');
+    refreshStock();
+  } catch (e) { say(`Couldn’t check the pantry. ${e.message}`); }
+  finally { learning.delete(entry); }
+}
+
+function refreshStock() {
+  for (const row of document.querySelectorAll('.ingredient-row')) {
+    const status = stockStatus(row.dataset.item, shared.names, shared.pantry);
+    const select = row.querySelector('.stock');
+    select.classList.toggle('hidden', !status || !shared.ready);
+    if (status) select.value = select.dataset.status = status;
+    row.querySelector('.find').classList.toggle('hidden', status === 'have' && shared.ready);
   }
 }
 
@@ -109,6 +285,36 @@ function listSection(title, items, className = '') {
     : null;
 }
 
+function chosenStore() {
+  const key = localStorage.getItem(STORE_KEY);
+  return Object.hasOwn(STORES, key) ? key : 'vons';
+}
+
+function pointAtStore(link) {
+  const store = chosenStore();
+  link.href = storeSearchUrl(store, link.dataset.item);
+  link.setAttribute('aria-label', `Find ${searchTerm(link.dataset.item)} at ${STORES[store].name}`);
+}
+
+function findLink(item) {
+  const link = el('a', 'find', 'find');
+  link.dataset.item = item;
+  link.target = '_blank';
+  link.rel = 'noopener';
+  pointAtStore(link);
+  return link;
+}
+
+function storePicker() {
+  const select = el('select', '', ...Object.entries(STORES).map(([key, s]) => new Option(s.name, key)));
+  select.value = chosenStore();
+  select.onchange = () => {
+    localStorage.setItem(STORE_KEY, select.value);
+    document.querySelectorAll('.find').forEach(pointAtStore);
+  };
+  return el('label', 'store', 'find at ', select);
+}
+
 // A group's heading sits inside its first row, so printing can't separate the two.
 function ingredientRow(entry, item, key, heading) {
   const box = el('input');
@@ -121,7 +327,10 @@ function ingredientRow(entry, item, key, heading) {
   };
   const text = el('span', '', item.amount ? el('strong', '', item.amount + ' ') : null, item.item,
     item.note ? el('span', 'muted', `, ${item.note}`) : null);
-  return el('li', '', heading ? el('h4', '', heading) : null, el('label', 'ingredient', box, text));
+  const stock = statusPicker(item.item, status => setStock(shared.names[wording(item.item)], status));
+  const row = el('div', 'ingredient-row', el('label', 'ingredient', box, text), findLink(item.item), stock);
+  row.dataset.item = item.item;
+  return el('li', '', heading ? el('h4', '', heading) : null, row);
 }
 
 function show(entry) {
@@ -135,10 +344,15 @@ function show(entry) {
   const facts = el('dl', 'facts', ...recipeFacts(r).map(f =>
     el('div', f.missing ? 'missing' : '', el('dt', '', f.label), el('dd', '', f.value))));
 
-  const ingredients = el('section', 'ingredients', el('h3', '', 'ingredients'));
+  const ingredients = el('section', 'ingredients', el('h3', '', 'ingredients'), storePicker());
+  const stockNote = el('p', 'stock-status');
+  stockNote.id = 'stockStatus';
+  stockNote.setAttribute('role', 'status');
   r.ingredientGroups.forEach((g, gi) => {
     ingredients.append(el('ul', '', ...g.items.map((item, i) => ingredientRow(entry, item, `${gi}.${i}`, i === 0 ? g.name : null))));
   });
+
+  ingredients.append(stockNote);
 
   const method = el('section', 'method', el('h3', '', 'method'), r.steps.length
     ? el('ol', '', ...r.steps.map(s => el('li', '', s.title ? el('strong', '', `${s.title}. `) : null, s.text)))
@@ -158,6 +372,8 @@ function show(entry) {
   $('recipeCard').classList.remove('hidden');
   document.title = `${r.title} — Reel Recipes`; // also names the PDF when printing to one
   renderSaved();
+  refreshStock();
+  learnNames(entry);
 }
 
 // ── saved list ──
@@ -211,7 +427,9 @@ async function getRecipe(event) {
     if (!stored && entry.photo) { entry.photo = null; stored = store(); } // full: the recipe matters more than its photo
     show(entry);
     $('link').value = '';
-    setStatus(stored ? 'Saved in this browser.' : 'This browser’s storage is full, so the recipe wasn’t saved. Copy it to keep it.', stored ? 'good' : 'bad');
+    await sync();
+    stored ||= entry.synced;
+    setStatus(entry.synced ? 'Saved and shared.' : stored ? 'Saved in this browser.' : 'This browser’s storage is full, so the recipe wasn’t saved. Copy it to keep it.', stored ? 'good' : 'bad');
   } catch {
     setStatus('Couldn’t reach the recipe service. Check your connection and try again.', 'bad');
   } finally {
@@ -227,9 +445,14 @@ $('copy').onclick = async () => {
   catch { $('copy').textContent = 'couldn’t copy'; }
   setTimeout(() => { $('copy').textContent = 'copy'; }, 1500);
 };
-$('remove').onclick = () => {
-  if (!confirm(`Delete “${current.recipe.title}”?`)) return;
-  saved = saved.filter(e => e !== current);
+$('remove').onclick = async () => {
+  const entry = current;
+  if (!confirm(`Delete “${entry.recipe.title}”${entry.synced ? ' for everyone' : ''}?`)) return;
+  if (entry.synced) {
+    try { await share({ action: 'removeRecipe', code: entry.source.code }); }
+    catch (e) { return setStatus(`Couldn’t delete that. ${e.message}`, 'bad'); }
+  }
+  saved = saved.filter(e => e.source.code !== entry.source.code);
   current = null;
   document.title = pageTitle;
   store();
@@ -238,5 +461,13 @@ $('remove').onclick = () => {
   renderSaved();
 };
 
-setLocked(!localStorage.getItem(PASS_KEY));
+$('pantryForm').onsubmit = addToPantry;
+
+const unlocked = () => !!localStorage.getItem(PASS_KEY);
+// Coming back to the page picks up changes made on other devices.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && unlocked()) sync(); });
+
+setLocked(!unlocked());
 renderSaved();
+showPantry();
+if (unlocked()) sync();

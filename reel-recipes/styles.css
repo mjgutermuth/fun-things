@@ -58,7 +58,7 @@ input[type=text], input[type=password] {
     border: none; border-bottom: 2px solid var(--rule); border-radius: 0; padding: 0.6rem 0;
 }
 input[type=text]:focus, input[type=password]:focus { outline: none; border-color: var(--red); }
-#link { flex: 1; min-width: 0; }
+#link, #pantryText { flex: 1; min-width: 0; }
 .primary {
     font: 400 1.05rem var(--title-font); color: white; background: var(--red);
     border: none; border-radius: 6px; padding: 0.6rem 1.2rem;
@@ -107,9 +107,23 @@ input[type=text]:focus, input[type=password]:focus { outline: none; border-color
 .checks { border: 2px dashed var(--red); border-radius: 6px; padding: 0.8rem 1rem; }
 .checks ul, .notes ul { padding-left: 1.2rem; }
 
-.columns { display: grid; grid-template-columns: 2fr 3fr; gap: 0 2.2rem; }
+.columns { display: grid; grid-template-columns: 1fr 1fr; gap: 0 2.2rem; }
 .ingredients ul { list-style: none; }
-.ingredient { display: flex; gap: 0.6rem; padding: 0.3rem 0; border-bottom: 1px solid var(--rule); cursor: pointer; }
+.ingredient-row { display: flex; align-items: baseline; gap: 0.6rem; border-bottom: 1px solid var(--rule); }
+.ingredient { flex: 1; min-width: 0; display: flex; gap: 0.6rem; padding: 0.3rem 0; cursor: pointer; }
+.find { padding: 0.3rem 0; color: var(--red); font-size: 0.9rem; text-underline-offset: 3px; }
+.stock {
+    font: inherit; font-size: 0.9rem; color: var(--soft); background: none; cursor: pointer;
+    border: 1px solid var(--rule); border-radius: 6px; padding: 0.1rem 0.2rem;
+}
+.stock[data-status=low] { color: var(--ink); border-color: var(--ink); }
+.stock[data-status=out] { color: var(--red); border-color: var(--red); }
+.stock-status { color: var(--soft); font-size: 0.9rem; margin-top: 0.5rem; }
+.store { display: block; color: var(--soft); font-size: 0.9rem; }
+.store select {
+    font: inherit; font-size: 16px; color: var(--ink); background: none;
+    border: none; border-bottom: 2px solid var(--rule); border-radius: 0; padding: 0.2rem 0;
+}
 .ingredient input { flex: none; width: 1.1rem; height: 1.1rem; margin-top: 0.2rem; accent-color: var(--red); }
 .ingredient input:checked + span { text-decoration: line-through; opacity: 0.5; }
 .method ol { padding-left: 1.7rem; }
@@ -129,7 +143,14 @@ input[type=text]:focus, input[type=password]:focus { outline: none; border-color
 .saved-open:hover { color: var(--red); }
 .saved-open[aria-current] { font-weight: 700; }
 
+/* ── pantry ── */
+#pantryList { list-style: none; columns: 2; column-gap: 2.2rem; margin-top: 1rem; }
+#pantryList li { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.3rem 0; border-bottom: 1px solid var(--rule); break-inside: avoid; }
+.pantry-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
 @media screen and (max-width: 640px) {
+    #pantryList { columns: 1; }
+    .stock { font-size: 16px; } /* stops iPhones zooming in on focus */
     .page-header { padding: 1.2rem 1.4rem; }
     .card { padding: 1.2rem; }
     .row { flex-direction: column; }
@@ -146,13 +167,13 @@ input[type=text]:focus, input[type=password]:focus { outline: none; border-color
     /* Sizes below are mostly in rem, so this scales the whole page down to fit more on a sheet. */
     html { font-size: 10pt; }
     body { background: none; min-height: 0; }
-    .page-header, #lock, #form, #savedCard, .actions, .original, .facts .missing, .inferred { display: none !important; }
+    .page-header, #lock, #form, #savedCard, #pantryCard, .stock, .stock-status, .actions, .original, .store, .find, .facts .missing, .inferred { display: none !important; }
     /* No grids: browsers push them whole onto the next page. Ingredients run in short columns, then the method. */
     main, .columns { display: block; }
     main { max-width: none; padding: 0; }
     .ingredients { columns: 3 2in; column-gap: 0.3in; }
     .ingredients h3 { column-span: all; }
-    #recipe .ingredients h3 + ul h4 { margin-top: 0; }
+    #recipe .ingredients .store + ul h4 { margin-top: 0; }
     .card { background: none; box-shadow: none; border-radius: 0; padding: 0; }
     #recipe { line-height: 1.35; }
     #recipe h2 { font-size: 2rem; padding-bottom: 0.5rem; }

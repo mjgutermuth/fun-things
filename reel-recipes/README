@@ -11,10 +11,29 @@ Instagram's image links expire. For reels, that's the thumbnail.
 The page opens to a lock screen that takes the Worker's PASSCODE. It isn't linked
 from the homepage; go straight to melimuth.fun/reel-recipes/.
 
-  index.html, app.js    the page (saved recipes live in localStorage)
+  index.html, app.js    the page (keeps a copy of everything in localStorage)
   recipe.js             helpers shared by the page and the tests
   worker/src/index.js   Cloudflare Worker: Apify fetches the caption, an AI
-                        model formats it
+                        model formats it. Also stores the shared recipes and
+                        pantry
+
+
+Each ingredient has a "find" link that searches Vons, Whole Foods (through
+Amazon) or Target. The links only search; you add things to the cart on the
+store's own site.
+
+
+SHARING AND THE PANTRY
+----------------------
+
+Everyone who enters the passcode sees the same recipes and pantry. Recipes
+already saved in a browser are shared the first time it connects. Ticks on
+ingredients stay on each device.
+
+The pantry tracks have, low or need, not amounts. An AI model turns notes like
+"eggs, almost out of soy sauce" into items, and matches recipe wording to them
+("scallions" is "green onion"). Each wording is asked about once, then
+remembered. Changing have/low/need on a recipe updates the pantry too.
 
 
 DEPLOYING THE WORKER (no installs)
@@ -30,11 +49,17 @@ DEPLOYING THE WORKER (no installs)
 
   4. In the Worker's bindings, add a Workers AI binding named AI
 
-  5. If its address isn't https://reel-recipes.meli327.workers.dev, change
+  5. For sharing and the pantry: create a D1 database named reel-recipes under
+     Storage & Databases, then add it to the Worker's bindings as a D1 database
+     binding named DB. The table creates itself. Without this, getting recipes
+     still works, but nothing is shared.
+
+  6. If its address isn't https://reel-recipes.meli327.workers.dev, change
      WORKER_URL at the top of app.js
 
 With Node installed, this works too: cd worker, npx wrangler deploy, then
-npx wrangler secret put NAME for each secret.
+npx wrangler secret put NAME for each secret. Fill in the database section of
+wrangler.toml first.
 
 Never commit the secrets.
 
