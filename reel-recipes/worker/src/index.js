@@ -106,6 +106,12 @@ async function fetchPost(post, env) {
   return item;
 }
 
+// The cover image, only if it's really hosted by Instagram. The link expires within days, so the page keeps a copy.
+function coverImage(item) {
+  const url = String(item.displayUrl ?? '');
+  return /^https:\/\/[\w.-]+\.(cdninstagram\.com|fbcdn\.net)\//i.test(url) ? url : null;
+}
+
 const promptFor = caption => `<caption>\n${caption}\n</caption>`;
 
 // The free model isn't guaranteed to follow the schema, so force its reply into the shape the page expects.
@@ -214,6 +220,7 @@ export default {
       const source = {
         code: post.code, url: post.url, caption: item.caption,
         username: item.ownerUsername ?? null, postedAt: item.timestamp ?? null,
+        imageUrl: coverImage(item),
       };
       if (!recipe.isRecipe) {
         return json({ error: 'The caption does not contain a recipe. It may be in the comments, the video or a link.', source }, 422);

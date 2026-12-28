@@ -72,6 +72,15 @@ eq('bad link spends nothing', [r.status, calls.length], [400, 0]);
 r = await call({ url: good.url }, { ...env, PASSCODE: undefined });
 eq('unset passcode never means open', [r.status, calls.length], [500, 0]);
 
+for (const [displayUrl, want] of [
+  ['https://scontent-mia5-2.cdninstagram.com/v/a.jpg?x=1', 'https://scontent-mia5-2.cdninstagram.com/v/a.jpg?x=1'],
+  ['https://evil.com/cdninstagram.com/a.jpg', null], ['javascript:alert(1)', null], [undefined, null],
+]) {
+  fake([201, [{ ...post, displayUrl }]], reply(recipe));
+  r = await call(good);
+  eq(`image ${displayUrl}`, [r.status, r.source.imageUrl], [200, want]);
+}
+
 for (const [name, apify, claude, status, n] of [
   ['private post', [201, [{ error: 'not_found' }]], null, 404, 1],
   ['empty result', [201, []], null, 404, 1],

@@ -5,6 +5,9 @@ Paste an Instagram post or reel link, get the recipe from its caption in a
 standard format. Captions only: recipes in comments or spoken in the video
 aren't picked up.
 
+The post's cover image is saved with the recipe as a small copy, because
+Instagram's image links expire. It's left out when printing.
+
 The page opens to a lock screen that takes the Worker's PASSCODE. It isn't linked
 from the homepage; go straight to melimuth.fun/reel-recipes/.
 

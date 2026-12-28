@@ -73,6 +73,34 @@ async function unlock(event) {
   }
 }
 
+// ── photo ──
+
+// Instagram's image links expire within days, so keep a small copy. A recipe without a photo is fine.
+async function savePhoto(url) {
+  if (!url) return null;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return null;
+    const bitmap = await createImageBitmap(await res.blob());
+    const canvas = document.createElement('canvas');
+    // Crop to the middle 4:5, the shape the card shows, to save storage.
+    const w = Math.min(bitmap.width, bitmap.height * 4 / 5);
+    const h = w * 5 / 4;
+    canvas.width = Math.min(480, Math.round(w));
+    canvas.height = Math.round(canvas.width * 5 / 4);
+    canvas.getContext('2d').drawImage(bitmap, (bitmap.width - w) / 2, (bitmap.height - h) / 2, w, h, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.75);
+  } catch { return null; }
+}
+
+function photo(entry) {
+  if (!entry.photo) return null;
+  const img = el('img', 'photo');
+  img.src = entry.photo;
+  img.alt = `Photo of ${entry.recipe.title} from the Instagram post`;
+  return img;
+}
+
 // ── recipe ──
 
 function listSection(title, items, className = '') {
@@ -117,10 +145,11 @@ function show(entry) {
     : el('p', 'muted', 'The post doesn’t give a method.'));
 
   $('recipe').replaceChildren(...[
-    el('h2', '', r.title),
-    el('p', 'byline', 'from ', link, el('span', 'print-url', ` · instagram.com/p/${source.code}`),
-      r.titleInferred ? el('span', 'inferred', ' · the post has no title, so this one was written for it') : null),
-    facts,
+    el('header', 'intro', el('div', '',
+      el('h2', '', r.title),
+      el('p', 'byline', 'from ', link, el('span', 'print-url', ` · instagram.com/p/${source.code}`),
+        r.titleInferred ? el('span', 'inferred', ' · the post has no title, so this one was written for it') : null),
+      facts), photo(entry)),
     listSection('check before cooking', r.checks, 'checks'),
     el('div', 'columns', ingredients, method),
     listSection('notes', r.notes, 'notes'),
@@ -175,9 +204,11 @@ async function getRecipe(event) {
     }
     if (!res.ok) { showCaption(data.source); return setStatus(data.error, 'bad'); }
 
-    const entry = { recipe: data.recipe, source: data.source, ticked: [], savedAt: Date.now() };
+    const { imageUrl, ...source } = data.source;
+    const entry = { recipe: data.recipe, source, photo: await savePhoto(imageUrl), ticked: [], savedAt: Date.now() };
     saved.unshift(entry);
-    const stored = store();
+    let stored = store();
+    if (!stored && entry.photo) { entry.photo = null; stored = store(); } // full: the recipe matters more than its photo
     show(entry);
     $('link').value = '';
     setStatus(stored ? 'Saved in this browser.' : 'This browser’s storage is full, so the recipe wasn’t saved. Copy it to keep it.', stored ? 'good' : 'bad');
