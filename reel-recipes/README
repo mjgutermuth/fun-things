@@ -30,7 +30,8 @@ Everyone who enters the passcode sees the same recipes and pantry. Recipes
 already saved in a browser are shared the first time it connects. Ticks on
 ingredients stay on each device.
 
-The pantry tracks have, low or need, not amounts. An AI model turns notes like
+The pantry tracks have, low or need, plus an optional amount in your own words
+("2 cans", "half a bag"). Nothing is subtracted when you cook. An AI model turns notes like
 "eggs, almost out of soy sauce" into items, and matches recipe wording to them
 ("scallions" is "green onion"). Each wording is asked about once, then
 remembered. Changing have/low/need on a recipe updates the pantry too.

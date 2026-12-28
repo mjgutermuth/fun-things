@@ -173,7 +173,7 @@ eq('shared: recipe removed', (await act('load', {}, home)).codes.length, 9);
 
 aiCalls = [];
 home = { ...ai({ items: [{ name: 'Scallions', key: 'Green Onion', status: 'have' }, { name: 'soy sauce', key: 'soy sauce', status: 'plenty' }, {}] }), DB: home.DB };
-r = await act('addPantry', { text: 'scallions, soy sauce' }, home);
+r = await act('addPantry', { text: 'we have scallions and soy sauce' }, home);
 eq('pantry: added', r.pantry.map(p => [p.key, p.name, p.status]), [['green onion', 'scallions', 'have'], ['soy sauce', 'soy sauce', 'have']]);
 eq('pantry: empty note spends nothing', [(await act('addPantry', { text: ' ' }, home)).status, aiCalls.length], [400, 1]);
 const age = item => { const row = home.DB.rows.get('pantry/green onion'); row.data = JSON.stringify({ ...JSON.parse(row.data), addedAt: 5, ...item }); };
@@ -185,6 +185,31 @@ r = onion(await act('setPantry', { key: 'green onion', status: 'have' }, home));
 eq('pantry: restocking resets it', r.addedAt > 5, true);
 eq('pantry: bad status', (await act('setPantry', { key: 'x', status: 'maybe' }, home)).status, 400);
 eq('pantry: removed', (await act('removePantry', { key: 'soy sauce' }, home)).pantry.length, 1);
+
+const added = async (text, reply) => {
+  aiCalls = [];
+  const res = await act('addPantry', { text }, { ...ai(reply), DB: fakeDb() });
+  return res.pantry?.map(p => [p.key, p.name, p.status, ...(p.amount ? [p.amount] : [])]) ?? res.status;
+};
+eq('pantry: one plain word', await added('Milk', { names: [{ text: 'milk', key: 'milk' }] }), [['milk', 'milk', 'have']]);
+eq('pantry: plain list keeps its words', await added('scallions, brown rice', { names: [{ text: 'scallions', key: 'green onion' }] }),
+  [['green onion', 'scallions', 'have'], ['brown rice', 'brown rice', 'have']]);
+eq('pantry: plain word survives AI failure', await added('milk', new Error('nope')), [['milk', 'milk', 'have']]);
+eq('pantry: wordy note, invented item dropped', await added('almost out of milk', { items: [{ name: 'milk', key: 'milk', status: 'low' }, { name: 'baby spinach', key: 'spinach', status: 'have' }] }), [['milk', 'milk', 'low']]);
+
+for (const [text, want] of [
+  ['2 cans chickpeas', ['chickpeas', '2 cans']], ['half a bag of spinach', ['spinach', 'half a bag']], ['500g flour', ['flour', '500g']],
+  ['a lemon', ['lemon', '1']], ['a dozen eggs', ['eggs', 'a dozen']], ['about 1/2 gallon milk', ['milk', 'about 1/2 gallon']],
+  ['a couple of onions', ['onions', 'a couple']], ['1 1/2 cups rice', ['rice', '1 1/2 cups']], ['half and half', ['half and half', undefined]], ['1 pint half and half', ['half and half', '1 pint']],
+  ['3 limes', ['limes', '3']], ['2 large bags of frozen peas', ['frozen peas', '2 large bags']],
+]) eq(`pantry amount: ${text}`, (await added(text, new Error('unused')))?.[0]?.filter((x, i) => i % 2), want[1] ? [want[0], want[1]] : [want[0]]);
+eq('pantry: amount from a wordy note', await added('only a splash of milk left', { items: [{ name: 'milk', amount: 'a splash', key: 'milk', status: 'low' }] }), [['milk', 'milk', 'low', 'a splash']]);
+const amountAfter = async change => onion(await act('setPantry', { key: 'green onion', ...change }, home));
+eq('pantry: amount set', (await amountAfter({ status: 'have', amount: '2 bunches' })).amount, '2 bunches');
+eq('pantry: low keeps amount', (await amountAfter({ status: 'low' })).amount, '2 bunches');
+eq('pantry: restocking clears it', (await amountAfter({ status: 'have' })).amount, null);
+await amountAfter({ status: 'have', amount: '3' });
+eq('pantry: out clears it', (await amountAfter({ status: 'out' })).amount, null);
 
 aiCalls = [];
 home = { ...ai({ names: [{ text: 'sliced scallions', key: 'green onion' }, { text: 'made up', key: 'x' }] }), DB: home.DB };

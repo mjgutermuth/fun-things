@@ -82,11 +82,12 @@ ${KEY_RULES}`;
 
 const STATUSES = ['have', 'low', 'out'];
 const PANTRY_SCHEMA = object({
-  items: { type: 'array', items: object({ name: { type: 'string' }, key: { type: 'string' }, status: { type: 'string', enum: STATUSES } }) },
+  items: { type: 'array', items: object({ name: { type: 'string' }, amount: nullable, key: { type: 'string' }, status: { type: 'string', enum: STATUSES } }) },
 });
 const PANTRY_SYSTEM = `You turn a household's quick note about the food they have at home into a list. Return one entry per product mentioned, and never add products that aren't mentioned.
 
 - name: a short, readable name in the note's own words, without the amount ("baby spinach").
+- amount: how much they have, short and in the note's own words ("2 cans", "half a bag", "a splash"). It can be rough. Use null if the note doesn't say, and never guess.
 - status: "out" if the note says they have none or need it, "low" if it says little is left ("almost out", "a splash of"), otherwise "have".
 
 ${KEY_RULES}`;
@@ -235,10 +236,12 @@ async function formatRecipe(caption, env) {
 // ── shared storage ──
 // One table of JSON records:
 //   recipe  id = Instagram post code   data = { recipe, source, photo, savedAt }
-//   pantry  id = product key           data = { name, status, addedAt }
+//   pantry  id = product key           data = { name, amount, status, addedAt }
 //   name    id = ingredient wording    data = product key, so the AI is asked about each wording only once
 
 const clean = x => (typeof x === 'string' ? x.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 100) : '');
+
+const cleanAmount = x => (/^(null|none|unknown)?$/i.test(clean(x)) ? null : clean(x).slice(0, 40));
 
 const putRecord = (env, kind, id, data) => env.DB.prepare(
   'INSERT INTO records (kind, id, data) VALUES (?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data').bind(kind, id, data);
@@ -259,6 +262,40 @@ async function knownKeys(env) {
     "SELECT id AS key FROM records WHERE kind = 'pantry' UNION SELECT data AS key FROM records WHERE kind = 'name' LIMIT 500").all();
   return results.map(row => row.key);
 }
+
+// Tidied wordings in, Map of wording → product key out. Asks the AI only about new wordings.
+async function productKeys(wanted, env) {
+  const found = new Map((await getRecords(env, 'name', wanted)).map(row => [row.id, row.data]));
+  const unknown = wanted.filter(t => !found.has(t));
+  if (unknown.length) {
+    const reply = await ask({
+      system: NAMES_SYSTEM, schema: NAMES_SCHEMA,
+      prompt: `Known keys: ${JSON.stringify(await knownKeys(env))}\n\nIngredients: ${JSON.stringify(unknown)}`,
+    }, env);
+    const learned = (Array.isArray(reply.names) ? reply.names : [])
+      .map(n => [clean(n?.text), clean(n?.key)]).filter(([text, key]) => key && unknown.includes(text));
+    if (learned.length) await env.DB.batch(learned.map(([text, key]) => putRecord(env, 'name', text, key)));
+    for (const [text, key] of learned) found.set(text, key);
+  }
+  return found;
+}
+
+// Simple notes like "milk, 2 cans chickpeas, half a bag of spinach" need no AI to read.
+// Returns null for anything wordier, like "almost out of milk".
+const WORDY = /\b(a|an|and|the|of|no|not|some|any|more|out|low|need|buy|get|got|have|we|i|almost|nearly|half|bit|little|few|left|last|gone|empty|finished|used|up|running|plenty|lots|full|percent)\b/;
+const QUANTITY = /^((?:about |around |~ ?)?(?:\d+ \d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?|\d* ?[½¼¾⅓⅔]|half(?: an?)?|an? (?:few|couple(?: of)?|half)|an?|one|two|three|four|five|six|seven|eight|nine|ten|few|some|lots of|plenty of)(?: ?(?:(?:big|small|large|full|whole) )?(?:cans?|bags?|box(?:es)?|jars?|bottles?|cartons?|gallons?|quarts?|pints?|cups?|bunch(?:es)?|heads?|loaf|loaves|packs?|packages?|packets?|sticks?|dozen|lbs?|pounds?|oz|ounces?|k?g|ml|l|liters?|tbsp|tsp|cloves?|slices?|blocks?|tubs?|containers?|pieces?|rolls?|bars?|cases?))?) (?:of )?(.+)$/;
+function plainItems(note) {
+  const items = note.split(/[,;\n]/).map(clean).filter(Boolean).map(text => {
+    const [, amount, name] = (text !== 'half and half' && QUANTITY.exec(text)) || [null, null, text];
+    return { name, amount: amount && amount.replace(/^an?$/, '1').replace(/ of$/, '') };
+  });
+  const plain = items.every(({ name }) => /^[\p{L}\p{M}'’ -]+$/u.test(name) && name.split(' ').length <= 3
+    && (name === 'half and half' || !WORDY.test(name)));
+  return plain && items.length ? items : null;
+}
+
+// The free model sometimes adds products nobody mentioned. Word beginnings allow for "eggs" becoming "egg".
+const mentioned = (name, note) => name.split(/[^\p{L}\p{M}]+/u).some(w => w.length > 1 && note.includes(w.slice(0, 4)));
 
 const LOAD_LIMIT = 8; // recipes carry photos, so send them in small helpings; the page asks again for the rest
 
@@ -292,16 +329,26 @@ const ACTIONS = {
     const note = typeof text === 'string' ? text.trim() : '';
     if (!note) throw new UserError('Type what you have first.', 400);
     if (note.length > 2000) throw new UserError('That’s a lot at once. Add it in smaller batches.', 400);
-    const reply = await ask({
-      system: PANTRY_SYSTEM, schema: PANTRY_SCHEMA,
-      prompt: `Known keys: ${JSON.stringify(await knownKeys(env))}\n\n<note>\n${note}\n</note>`,
-    }, env);
-    const items = (Array.isArray(reply.items) ? reply.items : [])
-      .map(i => ({ key: clean(i?.key), name: clean(i?.name) || clean(i?.key), status: STATUSES.includes(i?.status) ? i.status : 'have' }))
-      .filter(i => i.key);
+    const plain = plainItems(note);
+    let items;
+    if (plain) {
+      // The AI only helps match these to recipes, so they're still added if it fails.
+      let keys = new Map();
+      try { keys = await productKeys(plain.map(i => i.name), env); } catch (e) { console.error('Pantry matching', e?.message); }
+      items = plain.map(({ name, amount }) => ({ key: keys.get(name) ?? name, name, amount, status: 'have' }));
+    } else {
+      const reply = await ask({
+        system: PANTRY_SYSTEM, schema: PANTRY_SCHEMA,
+        prompt: `Known keys: ${JSON.stringify(await knownKeys(env))}\n\n<note>\n${note}\n</note>`,
+      }, env);
+      items = (Array.isArray(reply.items) ? reply.items : [])
+        .map(i => ({ key: clean(i?.key), name: clean(i?.name) || clean(i?.key), amount: cleanAmount(i?.amount), status: STATUSES.includes(i?.status) ? i.status : 'have' }))
+        .filter(i => i.key && mentioned(i.name, note.toLowerCase()));
+    }
     if (!items.length) throw new UserError('No food found in that. Try something like “eggs, half a bag of spinach”.', 422);
     const addedAt = Date.now();
-    await env.DB.batch(items.map(({ key, name, status }) => putRecord(env, 'pantry', key, JSON.stringify({ name, status, addedAt }))));
+    await env.DB.batch(items.map(({ key, name, amount, status }) =>
+      putRecord(env, 'pantry', key, JSON.stringify({ name, amount: status === 'out' ? null : amount, status, addedAt }))));
     return { added: items.map(i => i.name), pantry: await getPantry(env) };
   },
 
@@ -311,7 +358,10 @@ const ACTIONS = {
     const [row] = await getRecords(env, 'pantry', [key]);
     const old = row ? JSON.parse(row.data) : null;
     const restocked = body.status === 'have' && old?.status !== 'have';
-    const item = { name: old?.name ?? key, status: body.status, addedAt: old && !restocked ? old.addedAt : Date.now() };
+    // A new status leaves the amount alone, unless it makes the old one wrong.
+    let amount = body.amount === undefined ? old?.amount ?? null : cleanAmount(body.amount);
+    if (body.status === 'out' || (restocked && body.amount === undefined)) amount = null;
+    const item = { name: old?.name ?? key, amount, status: body.status, addedAt: old && !restocked ? old.addedAt : Date.now() };
     await putRecord(env, 'pantry', key, JSON.stringify(item)).run();
     return { pantry: await getPantry(env) };
   },
@@ -324,18 +374,7 @@ const ACTIONS = {
   // Ingredient wordings in, product keys out.
   async names({ texts }, env) {
     const wanted = [...new Set((Array.isArray(texts) ? texts : []).map(clean).filter(Boolean))].slice(0, 100);
-    const found = new Map((await getRecords(env, 'name', wanted)).map(row => [row.id, row.data]));
-    const unknown = wanted.filter(t => !found.has(t));
-    if (unknown.length) {
-      const reply = await ask({
-        system: NAMES_SYSTEM, schema: NAMES_SCHEMA,
-        prompt: `Known keys: ${JSON.stringify(await knownKeys(env))}\n\nIngredients: ${JSON.stringify(unknown)}`,
-      }, env);
-      const learned = (Array.isArray(reply.names) ? reply.names : [])
-        .map(n => [clean(n?.text), clean(n?.key)]).filter(([text, key]) => key && unknown.includes(text));
-      if (learned.length) await env.DB.batch(learned.map(([text, key]) => putRecord(env, 'name', text, key)));
-      for (const [text, key] of learned) found.set(text, key);
-    }
+    const found = await productKeys(wanted, env);
     // Anything the AI skipped goes by its own wording for now, and gets asked again next time.
     return { names: wanted.map(text => ({ text, key: found.get(text) ?? text })) };
   },

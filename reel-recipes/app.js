@@ -175,10 +175,33 @@ async function changePantry(body) {
 
 function setStock(key, status) {
   const item = shared.pantry.find(p => p.key === key);
-  if (item) item.status = status;
+  // As on the Worker: running out or restocking makes the old amount wrong.
+  if (item) Object.assign(item, { status }, status === 'low' ? {} : { amount: null });
   else shared.pantry.push({ key, name: key, status, addedAt: Date.now() });
   showPantry();
   changePantry({ action: 'setPantry', key, status });
+}
+
+function amountBox(item) {
+  const box = el('input', 'amount');
+  box.type = 'text';
+  box.value = item.amount ?? '';
+  box.maxLength = 40;
+  box.placeholder = 'amount';
+  box.setAttribute('aria-label', `How much ${item.name} do we have?`);
+  box.onchange = () => {
+    const now = shared.pantry.find(p => p.key === item.key);
+    if (!now) return;
+    const amount = box.value.trim();
+    const status = amount && now.status === 'out' ? 'have' : now.status;
+    const moved = status !== now.status;
+    Object.assign(now, { amount: amount || null, status });
+    // Leave the list alone if only this box changed, so a tap on the next control isn't lost.
+    if (!moved) drawn = pantryLook();
+    showPantry();
+    changePantry({ action: 'setPantry', key: item.key, status, amount });
+  };
+  return box;
 }
 
 function pantryRow(item) {
@@ -192,15 +215,22 @@ function pantryRow(item) {
     showPantry();
     changePantry({ action: 'removePantry', key: item.key });
   };
-  return el('li', '', el('span', 'pantry-name', item.name), item.status === 'have' ? null : findLink(item.name), select, remove);
+  return el('li', '', el('span', 'pantry-name', item.name), amountBox(item), item.status === 'have' ? null : findLink(item.name), select, remove);
 }
+
+// What the list shows, to skip redrawing it when nothing changed.
+let drawn = '';
+const pantryLook = () => JSON.stringify(shared.pantry.map(p => [p.key, p.name, p.amount?.toLowerCase() ?? null, p.status]).sort());
 
 function showPantry() {
   $('pantryForm').classList.toggle('hidden', !shared.ready);
+  refreshStock();
+  const look = pantryLook();
+  if (look === drawn) return;
+  drawn = look;
   const order = Object.keys(STATUS_LABELS).reverse(); // what to buy comes first
   const items = [...shared.pantry].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name));
   $('pantryList').replaceChildren(...items.map(pantryRow));
-  refreshStock();
 }
 
 async function addToPantry(event) {
@@ -243,6 +273,8 @@ function refreshStock() {
   for (const row of document.querySelectorAll('.ingredient-row')) {
     const status = stockStatus(row.dataset.item, shared.names, shared.pantry);
     const select = row.querySelector('.stock');
+    const item = status && shared.pantry.find(p => p.key === shared.names[wording(row.dataset.item)]);
+    row.querySelector('.have-amount').textContent = item?.amount ?? '';
     select.classList.toggle('hidden', !status || !shared.ready);
     if (status) select.value = select.dataset.status = status;
     row.querySelector('.find').classList.toggle('hidden', status === 'have' && shared.ready);
@@ -328,7 +360,8 @@ function ingredientRow(entry, item, key, heading) {
   const text = el('span', '', item.amount ? el('strong', '', item.amount + ' ') : null, item.item,
     item.note ? el('span', 'muted', `, ${item.note}`) : null);
   const stock = statusPicker(item.item, status => setStock(shared.names[wording(item.item)], status));
-  const row = el('div', 'ingredient-row', el('label', 'ingredient', box, text), findLink(item.item), stock);
+  const row = el('div', 'ingredient-row', el('label', 'ingredient', box, text),
+    el('span', 'have-amount'), findLink(item.item), stock);
   row.dataset.item = item.item;
   return el('li', '', heading ? el('h4', '', heading) : null, row);
 }

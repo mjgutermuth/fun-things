@@ -147,6 +147,8 @@ input[type=text]:focus, input[type=password]:focus { outline: none; border-color
 #pantryList { list-style: none; columns: 2; column-gap: 2.2rem; margin-top: 1rem; }
 #pantryList li { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.3rem 0; border-bottom: 1px solid var(--rule); break-inside: avoid; }
 .pantry-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#pantryList .amount { width: 6.5rem; padding: 0.1rem 0; border-bottom-width: 1px; }
+.have-amount { max-width: 6rem; color: var(--soft); font-size: 0.9rem; text-align: right; }
 
 @media screen and (max-width: 640px) {
     #pantryList { columns: 1; }
@@ -167,7 +169,7 @@ input[type=text]:focus, input[type=password]:focus { outline: none; border-color
     /* Sizes below are mostly in rem, so this scales the whole page down to fit more on a sheet. */
     html { font-size: 10pt; }
     body { background: none; min-height: 0; }
-    .page-header, #lock, #form, #savedCard, #pantryCard, .stock, .stock-status, .actions, .original, .store, .find, .facts .missing, .inferred { display: none !important; }
+    .page-header, #lock, #form, #savedCard, #pantryCard, .have-amount, .stock, .stock-status, .actions, .original, .store, .find, .facts .missing, .inferred { display: none !important; }
     /* No grids: browsers push them whole onto the next page. Ingredients run in short columns, then the method. */
     main, .columns { display: block; }
     main { max-width: none; padding: 0; }
